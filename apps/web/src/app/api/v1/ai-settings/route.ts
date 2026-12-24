@@ -1,5 +1,6 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, requireAdmin, success, badRequest } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, requireSignedInAdmin, success, badRequest } from "@/lib/api-utils";
 import { db } from "@/db";
 import { workspaces } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -9,7 +10,9 @@ interface WorkspaceSettings {
   openrouterModel?: string;
 }
 
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -25,13 +28,15 @@ export async function GET(req: NextRequest) {
     model: settings.openrouterModel || "anthropic/claude-sonnet-4",
     hasApiKey: !!settings.openrouterApiKey,
   });
-}
+});
 
-export async function PATCH(req: NextRequest) {
+export const PATCH = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  const adminCheck = requireAdmin(ctx);
+  const adminCheck = requireSignedInAdmin(ctx);
   if (adminCheck) return adminCheck;
 
   const body = await req.json();
@@ -62,4 +67,4 @@ export async function PATCH(req: NextRequest) {
     model: updated.openrouterModel || "anthropic/claude-sonnet-4",
     hasApiKey: !!updated.openrouterApiKey,
   });
-}
+});

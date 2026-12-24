@@ -5,17 +5,20 @@ import {
   workspaces,
   objects,
 } from "@/db/schema";
-import { eq, desc, asc } from "drizzle-orm";
+import { and, eq, desc, asc } from "drizzle-orm";
 import { globalSearch } from "./search";
 import { listObjects, getObjectBySlug, getObjectWithAttributes } from "./objects";
 import { listRecords, getRecord, createRecord, updateRecord, deleteRecord } from "./records";
 import { listTasks, createTask } from "./tasks";
 import { getNotesForRecord, createNote } from "./notes";
-import { listLists, listListEntries } from "./lists";
+import { listLists, listListEntries, verifyListWorkspace } from "./lists";
+import { requireRecords } from "./ownership";
+import { InputError } from "@/lib/errors";
+import { wholeNumber } from "@/lib/handler";
 
 // ─── Types ───────────────────────────────────────────────────────────
 
-interface AIConfig {
+export interface AIConfig {
   apiKey: string;
   model: string;
 }
@@ -30,7 +33,7 @@ export interface ToolHandler {
   execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
 }
 
-interface ToolContext {
+export interface ToolContext {
   workspaceId: string;
   userId: string;
 }
@@ -43,7 +46,7 @@ interface OpenRouterMessage {
   name?: string;
 }
 
-interface ToolCall {
+export interface ToolCall {
   id: string;
   type: "function";
   function: {
@@ -95,7 +98,7 @@ export async function buildSystemPrompt(workspaceId: string): Promise<string> {
     })
   );
 
-  return `You are an AI assistant for OpenClaw CRM. You help users manage their CRM data — searching records, creating and updating contacts, companies, deals, tasks, and notes.
+  return `You are an AI assistant for Harbor CRM. You help users manage their CRM data — searching records, creating and updating contacts, companies, deals, tasks, and notes.
 
 Available object types and their attributes:
 ${objectDetails.join("\n")}
@@ -325,7 +328,8 @@ export const toolHandlers: Record<string, ToolHandler> = {
     requiresConfirmation: false,
     async execute(args, ctx) {
       const results = await globalSearch(ctx.workspaceId, args.query as string, {
-        limit: (args.limit as number) || 20,
+        limit: wholeNumber(args.limit, 20, 1, 100),
+        userId: ctx.userId,
       });
       return { results, count: results.length };
     },
@@ -351,8 +355,8 @@ export const toolHandlers: Record<string, ToolHandler> = {
       const objectId = await resolveObjectId(args.object_slug as string, ctx.workspaceId);
       if (!objectId) return { error: `Object "${args.object_slug}" not found` };
       const result = await listRecords(objectId, {
-        limit: (args.limit as number) || 20,
-        offset: (args.offset as number) || 0,
+        limit: wholeNumber(args.limit, 20, 1, 100),
+        offset: wholeNumber(args.offset, 0, 0),
       });
       return { records: result.records, total: result.total };
     },
@@ -374,7 +378,7 @@ export const toolHandlers: Record<string, ToolHandler> = {
     async execute(args, ctx) {
       const result = await listTasks(ctx.workspaceId, ctx.userId, {
         showCompleted: (args.show_completed as boolean) || false,
-        limit: (args.limit as number) || 20,
+        limit: wholeNumber(args.limit, 20, 1, 100),
       });
       return { tasks: result.tasks, total: result.total };
     },
@@ -382,7 +386,8 @@ export const toolHandlers: Record<string, ToolHandler> = {
 
   get_notes_for_record: {
     requiresConfirmation: false,
-    async execute(args) {
+    async execute(args, ctx) {
+      await requireRecords([args.record_id], ctx.workspaceId);
       const notes = await getNotesForRecord(args.record_id as string);
       return { notes, count: notes.length };
     },
@@ -391,17 +396,20 @@ export const toolHandlers: Record<string, ToolHandler> = {
   list_lists: {
     requiresConfirmation: false,
     async execute(_args, ctx) {
-      const result = await listLists(ctx.workspaceId);
+      const result = await listLists(ctx.workspaceId, ctx.userId);
       return result;
     },
   },
 
   list_list_entries: {
     requiresConfirmation: false,
-    async execute(args) {
+    async execute(args, ctx) {
+      if (!(await verifyListWorkspace(String(args.list_id), ctx.workspaceId, ctx.userId))) {
+        throw new InputError("List not found");
+      }
       const result = await listListEntries(args.list_id as string, {
-        limit: (args.limit as number) || 20,
-        offset: (args.offset as number) || 0,
+        limit: wholeNumber(args.limit, 20, 1, 100),
+        offset: wholeNumber(args.offset, 0, 0),
       });
       return { entries: result.entries, total: result.total };
     },
@@ -459,6 +467,7 @@ export const toolHandlers: Record<string, ToolHandler> = {
   create_note: {
     requiresConfirmation: true,
     async execute(args, ctx) {
+      await requireRecords([args.record_id], ctx.workspaceId);
       const content = args.content
         ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: args.content as string }] }] }
         : undefined;
@@ -477,17 +486,22 @@ export async function buildConversationMessages(conversationId: string): Promise
     .where(eq(messages.conversationId, conversationId))
     .orderBy(asc(messages.createdAt));
 
-  return rows.map((msg) => {
-    const base: OpenRouterMessage = {
-      role: msg.role as OpenRouterMessage["role"],
-    };
+  const answers = new Map(rows.filter((m) => m.role === "tool").map((m) => [m.toolCallId, m]));
 
-    if (msg.content) base.content = msg.content;
-    if (msg.toolCalls) base.tool_calls = msg.toolCalls as ToolCall[];
-    if (msg.toolCallId) base.tool_call_id = msg.toolCallId;
-    if (msg.toolName) base.name = msg.toolName;
-
-    return base;
+  // The AI service refuses a chat in which a tool request has no answer right
+  // after it, so every request is followed by its answer or by "still waiting".
+  return rows.flatMap((msg): OpenRouterMessage[] => {
+    if (msg.role === "tool") return [];
+    const calls = (msg.toolCalls as ToolCall[] | null) ?? [];
+    return [
+      { role: msg.role, content: msg.content, ...(calls.length > 0 && { tool_calls: calls }) },
+      ...calls.map((call) => ({
+        role: "tool" as const,
+        content: answers.get(call.id)?.content ?? JSON.stringify({ waiting: "The user has not approved this action yet." }),
+        tool_call_id: call.id,
+        name: call.function.name,
+      })),
+    ];
   });
 }
 
@@ -555,7 +569,7 @@ export async function listConversations(userId: string, workspaceId: string) {
   return db
     .select()
     .from(conversations)
-    .where(eq(conversations.userId, userId))
+    .where(and(eq(conversations.userId, userId), eq(conversations.workspaceId, workspaceId)))
     .orderBy(desc(conversations.updatedAt));
 }
 
@@ -577,36 +591,46 @@ export async function createConversation(
   return conv;
 }
 
-export async function getConversation(conversationId: string, userId: string) {
+export async function getConversation(conversationId: string, userId: string, workspaceId: string) {
   const [conv] = await db
     .select()
     .from(conversations)
-    .where(eq(conversations.id, conversationId))
+    .where(
+      and(
+        eq(conversations.id, conversationId),
+        eq(conversations.userId, userId),
+        eq(conversations.workspaceId, workspaceId)
+      )
+    )
     .limit(1);
 
-  if (!conv || conv.userId !== userId) return null;
-  return conv;
+  return conv ?? null;
 }
 
 export async function updateConversation(
   conversationId: string,
   userId: string,
+  workspaceId: string,
   updates: { title?: string; model?: string }
 ) {
-  const conv = await getConversation(conversationId, userId);
+  const conv = await getConversation(conversationId, userId, workspaceId);
   if (!conv) return null;
 
   const [updated] = await db
     .update(conversations)
-    .set({ ...updates, updatedAt: new Date() })
+    .set({
+      ...(updates.title && { title: updates.title }),
+      ...(updates.model && { model: updates.model }),
+      updatedAt: new Date(),
+    })
     .where(eq(conversations.id, conversationId))
     .returning();
 
   return updated;
 }
 
-export async function deleteConversation(conversationId: string, userId: string) {
-  const conv = await getConversation(conversationId, userId);
+export async function deleteConversation(conversationId: string, userId: string, workspaceId: string) {
+  const conv = await getConversation(conversationId, userId, workspaceId);
   if (!conv) return null;
 
   const [deleted] = await db

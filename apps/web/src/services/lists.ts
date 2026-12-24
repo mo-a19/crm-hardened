@@ -7,8 +7,10 @@ import {
   objects,
   records,
 } from "@/db/schema";
-import { eq, and, inArray, desc, sql } from "drizzle-orm";
-import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@openclaw-crm/shared";
+import { eq, and, inArray, desc, or, sql } from "drizzle-orm";
+import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@crm/shared";
+import { cleanValue, isEmptyValue } from "./record-values";
+import { InputError } from "@/lib/errors";
 import { batchGetRecordDisplayNames } from "./display-names";
 
 // ─── Types ───────────────────────────────────────────────────────────
@@ -39,20 +41,25 @@ function slugify(name: string): string {
 
 // ─── Workspace verification ──────────────────────────────────────────
 
-/** Verify that a list belongs to a given workspace. Returns true if valid. */
-export async function verifyListWorkspace(listId: string, workspaceId: string): Promise<boolean> {
+/** A private list exists only for the person who made it. */
+export function visibleTo(userId: string) {
+  return or(eq(lists.isPrivate, false), eq(lists.createdBy, userId));
+}
+
+/** True when the list is in this workspace and this person may see it. */
+export async function verifyListWorkspace(listId: string, workspaceId: string, userId: string): Promise<boolean> {
   const [row] = await db
     .select({ id: lists.id })
     .from(lists)
     .innerJoin(objects, eq(lists.objectId, objects.id))
-    .where(and(eq(lists.id, listId), eq(objects.workspaceId, workspaceId)))
+    .where(and(eq(lists.id, listId), eq(objects.workspaceId, workspaceId), visibleTo(userId)))
     .limit(1);
   return !!row;
 }
 
 // ─── List CRUD ───────────────────────────────────────────────────────
 
-export async function listLists(workspaceId: string) {
+export async function listLists(workspaceId: string, userId: string) {
   const rows = await db
     .select({
       id: lists.id,
@@ -67,7 +74,7 @@ export async function listLists(workspaceId: string) {
     })
     .from(lists)
     .innerJoin(objects, eq(lists.objectId, objects.id))
-    .where(eq(objects.workspaceId, workspaceId))
+    .where(and(eq(objects.workspaceId, workspaceId), visibleTo(userId)))
     .orderBy(lists.name);
 
   // Get entry counts per list
@@ -161,6 +168,7 @@ export async function updateList(
     setValues.isPrivate = updates.isPrivate;
   }
 
+  if (Object.keys(setValues).length === 0) throw new InputError("Nothing to change");
   const [row] = await db
     .update(lists)
     .set(setValues)
@@ -217,9 +225,15 @@ export async function updateListAttribute(
   attrId: string,
   updates: { title?: string; config?: unknown; sortOrder?: number }
 ) {
+  const changes = {
+    ...(updates.title !== undefined && { title: updates.title }),
+    ...(updates.config !== undefined && { config: updates.config }),
+    ...(updates.sortOrder !== undefined && { sortOrder: updates.sortOrder }),
+  };
+  if (Object.keys(changes).length === 0) throw new InputError("Nothing to change");
   const [row] = await db
     .update(listAttributes)
-    .set(updates)
+    .set(changes)
     .where(eq(listAttributes.id, attrId))
     .returning();
   return row;
@@ -365,31 +379,32 @@ export async function addListEntry(
   createdBy: string | null,
   listValues?: Record<string, unknown>
 ) {
-  // Check if entry already exists
-  const existing = await db
-    .select()
-    .from(listEntries)
-    .where(
-      and(
-        eq(listEntries.listId, listId),
-        eq(listEntries.recordId, recordId)
-      )
-    )
+  // A list holds one kind of record, so the record must be of that kind
+  const [match] = await db
+    .select({ id: records.id })
+    .from(records)
+    .innerJoin(lists, eq(lists.objectId, records.objectId))
+    .where(and(eq(records.id, recordId), eq(lists.id, listId)))
     .limit(1);
+  if (!match) throw new InputError("Record not found");
 
-  if (existing.length > 0) return existing[0];
-
-  const [entry] = await db
-    .insert(listEntries)
-    .values({ listId, recordId, createdBy })
-    .returning();
-
-  // Write list entry values if provided
-  if (listValues && Object.keys(listValues).length > 0) {
-    await writeEntryValues(entry.id, listId, listValues, createdBy);
-  }
-
-  return entry;
+  return db.transaction(async (tx) => {
+    const [entry] = await tx
+      .insert(listEntries)
+      .values({ listId, recordId, createdBy })
+      .onConflictDoNothing()
+      .returning();
+    if (!entry) {
+      const [existing] = await tx
+        .select()
+        .from(listEntries)
+        .where(and(eq(listEntries.listId, listId), eq(listEntries.recordId, recordId)))
+        .limit(1);
+      return existing;
+    }
+    if (listValues) await writeEntryValues(tx, entry.id, listId, listValues, createdBy);
+    return entry;
+  });
 }
 
 export async function removeListEntry(entryId: string) {
@@ -400,81 +415,67 @@ export async function removeListEntry(entryId: string) {
   return row;
 }
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 export async function updateEntryValues(
   entryId: string,
   listId: string,
   values: Record<string, unknown>,
   updatedBy: string | null
 ) {
-  const { bySlug } = await loadListAttributes(listId);
-
-  // Delete existing values for the attributes being updated
-  for (const [slug] of Object.entries(values)) {
-    const attrInfo = bySlug.get(slug);
-    if (!attrInfo) continue;
-
-    await db
-      .delete(listEntryValues)
-      .where(
-        and(
-          eq(listEntryValues.entryId, entryId),
-          eq(listEntryValues.listAttributeId, attrInfo.id)
-        )
-      );
-  }
-
-  // Write new values
-  await writeEntryValues(entryId, listId, values, updatedBy);
+  await db.transaction((tx) => writeEntryValues(tx, entryId, listId, values, updatedBy));
 }
 
+/** Replaces the given values. Everything is checked before anything is removed. */
 async function writeEntryValues(
+  tx: Transaction,
   entryId: string,
   listId: string,
   values: Record<string, unknown>,
   createdBy: string | null
 ) {
-  const { bySlug } = await loadListAttributes(listId);
+  const attrs = await tx.select().from(listAttributes).where(eq(listAttributes.listId, listId));
   const rows: (typeof listEntryValues.$inferInsert)[] = [];
+  const touched: string[] = [];
 
   for (const [slug, value] of Object.entries(values)) {
-    const attrInfo = bySlug.get(slug);
-    if (!attrInfo || value === null || value === undefined) continue;
+    const attr = attrs.find((a) => a.slug === slug);
+    if (!attr) throw new InputError(`Unknown field: ${slug}`);
+    touched.push(attr.id);
+    if (isEmptyValue(value)) continue;
 
-    const column = ATTRIBUTE_TYPE_COLUMN_MAP[attrInfo.type];
-    const base: typeof listEntryValues.$inferInsert = {
-      entryId,
-      listAttributeId: attrInfo.id,
-      createdBy,
-    };
-
-    switch (column) {
+    const clean = cleanValue(attr.type, attr.title, value);
+    const base = { entryId, listAttributeId: attr.id, createdBy };
+    switch (ATTRIBUTE_TYPE_COLUMN_MAP[attr.type]) {
       case "text_value":
-        base.textValue = value as string;
+        rows.push({ ...base, textValue: clean as string });
         break;
       case "number_value":
-        base.numberValue = String(value);
+        rows.push({ ...base, numberValue: String(clean) });
         break;
       case "date_value":
-        base.dateValue = value as string;
+        rows.push({ ...base, dateValue: clean as string });
         break;
       case "timestamp_value":
-        base.timestampValue =
-          value instanceof Date ? value : new Date(value as string);
+        rows.push({ ...base, timestampValue: clean as Date });
         break;
       case "boolean_value":
-        base.booleanValue = value as boolean;
+        rows.push({ ...base, booleanValue: clean as boolean });
         break;
       case "json_value":
-        base.jsonValue = value;
+        rows.push({ ...base, jsonValue: clean });
         break;
+      default:
+        throw new InputError(`${attr.title}: lists cannot hold links to records`);
     }
-
-    rows.push(base);
   }
 
-  if (rows.length > 0) {
-    await db.insert(listEntryValues).values(rows);
+  if (touched.length > 0) {
+    await tx
+      .delete(listEntryValues)
+      .where(and(eq(listEntryValues.entryId, entryId), inArray(listEntryValues.listAttributeId, touched)));
   }
+  if (rows.length > 0) await tx.insert(listEntryValues).values(rows);
 }
 
 // ─── Records available to add to a list ──────────────────────────────
@@ -484,45 +485,34 @@ export async function getAvailableRecords(
   objectId: string,
   search?: string
 ) {
-  // Get record IDs already in the list + all records for this object in parallel
-  const [existingEntries, allRecords] = await Promise.all([
-    db
-      .select({ recordId: listEntries.recordId })
-      .from(listEntries)
-      .where(eq(listEntries.listId, listId)),
-    db
+  // Look through every record that is not in the list yet, in steps, until 20 match
+  const searchLower = search?.trim().toLowerCase();
+  const results: { id: string; displayName: string }[] = [];
+  const step = 200;
+
+  for (let offset = 0; results.length < 20; offset += step) {
+    const candidates = await db
       .select({ id: records.id })
       .from(records)
-      .where(eq(records.objectId, objectId))
-      .orderBy(desc(records.createdAt))
-      .limit(100),
-  ]);
+      .where(
+        and(
+          eq(records.objectId, objectId),
+          sql`NOT EXISTS (SELECT 1 FROM list_entries le WHERE le.record_id = ${records.id} AND le.list_id = ${listId})`
+        )
+      )
+      .orderBy(desc(records.createdAt), records.id)
+      .limit(step)
+      .offset(offset);
+    if (candidates.length === 0) break;
 
-  const existingIds = new Set(existingEntries.map((e) => e.recordId));
-
-  // Filter out already-added records
-  const candidateIds = allRecords
-    .filter((r) => !existingIds.has(r.id))
-    .map((r) => r.id);
-
-  if (candidateIds.length === 0) return [];
-
-  // Batch-resolve all display names in one call
-  const displayMap = await batchGetRecordDisplayNames(candidateIds);
-
-  // Apply search filter and limit
-  const searchLower = search?.toLowerCase();
-  const results = [];
-  for (const id of candidateIds) {
-    const info = displayMap.get(id);
-    const name = info?.displayName || "Unknown";
-
-    if (searchLower && !name.toLowerCase().includes(searchLower)) {
-      continue;
+    const displayMap = await batchGetRecordDisplayNames(candidates.map((c) => c.id));
+    for (const { id } of candidates) {
+      const displayName = displayMap.get(id)?.displayName || "Unknown";
+      if (searchLower && !displayName.toLowerCase().includes(searchLower)) continue;
+      results.push({ id, displayName });
+      if (results.length >= 20) break;
     }
-
-    results.push({ id, displayName: name });
-    if (results.length >= 20) break;
+    if (candidates.length < step) break;
   }
 
   return results;

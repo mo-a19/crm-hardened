@@ -1,37 +1,39 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, success, badRequest } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, requireSignedInAdmin, success, badRequest } from "@/lib/api-utils";
 import { listMembers, addMemberByEmail } from "@/services/workspace";
 
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const members = await listMembers(ctx.workspaceId);
   return success(members);
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  if (ctx.workspaceRole !== "admin") {
-    return badRequest("Only admins can add members");
-  }
+  const adminCheck = requireSignedInAdmin(ctx);
+  if (adminCheck) return adminCheck;
 
   const body = await req.json();
   const { email, role } = body;
 
-  if (!email) return badRequest("email is required");
-
-  try {
-    const member = await addMemberByEmail(
-      ctx.workspaceId,
-      email,
-      role ?? "member"
-    );
-    return success(member, 201);
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Failed to add member";
-    return badRequest(message);
+  if (typeof email !== "string" || !email.trim()) return badRequest("email is required");
+  if (role !== undefined && role !== "admin" && role !== "member") {
+    return badRequest("role must be 'admin' or 'member'");
   }
-}
+
+  const member = await addMemberByEmail(
+    ctx.workspaceId,
+    email,
+    role ?? "member"
+  );
+  return success(member, 201);
+});

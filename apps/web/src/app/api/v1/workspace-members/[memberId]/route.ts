@@ -1,17 +1,17 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, requireSignedInAdmin, notFound, badRequest, success } from "@/lib/api-utils";
 import { updateMemberRole, removeMember } from "@/services/workspace";
 
-export async function PATCH(
+export const PATCH = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ memberId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  if (ctx.workspaceRole !== "admin") {
-    return badRequest("Only admins can change member roles");
-  }
+  const adminCheck = requireSignedInAdmin(ctx);
+  if (adminCheck) return adminCheck;
 
   const { memberId } = await params;
   const body = await req.json();
@@ -25,27 +25,21 @@ export async function PATCH(
   if (!updated) return notFound("Member not found");
 
   return success(updated);
-}
+});
 
-export async function DELETE(
+export const DELETE = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ memberId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  if (ctx.workspaceRole !== "admin") {
-    return badRequest("Only admins can remove members");
-  }
+  const adminCheck = requireSignedInAdmin(ctx);
+  if (adminCheck) return adminCheck;
 
   const { memberId } = await params;
 
-  try {
-    const removed = await removeMember(ctx.workspaceId, memberId);
-    if (!removed) return notFound("Member not found");
-    return success(removed);
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Failed to remove member";
-    return badRequest(message);
-  }
-}
+  const removed = await removeMember(ctx.workspaceId, memberId);
+  if (!removed) return notFound("Member not found");
+  return success(removed);
+});

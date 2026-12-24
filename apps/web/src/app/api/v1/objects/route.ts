@@ -1,16 +1,22 @@
+import { dbErrorCode } from "@/lib/errors";
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
 import { listObjects, createObject } from "@/services/objects";
 
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const data = await listObjects(ctx.workspaceId);
   return success(data);
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -25,9 +31,9 @@ export async function POST(req: NextRequest) {
     const obj = await createObject(ctx.workspaceId, { slug, singularName, pluralName, icon });
     return success(obj, 201);
   } catch (e: any) {
-    if (e.code === "23505") {
+    if (dbErrorCode(e) === "23505") {
       return badRequest("An object with this slug already exists");
     }
     throw e;
   }
-}
+});

@@ -1,24 +1,29 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, success, badRequest } from "@/lib/api-utils";
-import { getWorkspace, updateWorkspace } from "@/services/workspace";
+import { getAuthContext, unauthorized, requireAdmin, success, badRequest } from "@/lib/api-utils";
+import { getWorkspace, renameWorkspace } from "@/services/workspace";
 
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const workspace = await getWorkspace(ctx.workspaceId);
   return success(workspace);
-}
+});
 
-export async function PATCH(req: NextRequest) {
+export const PATCH = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  if (ctx.workspaceRole !== "admin") {
-    return badRequest("Only admins can update workspace settings");
-  }
+  const adminCheck = requireAdmin(ctx);
+  if (adminCheck) return adminCheck;
 
   const body = await req.json();
-  const updated = await updateWorkspace(ctx.workspaceId, body);
+  if (typeof body?.name !== "string" || !body.name.trim()) return badRequest("name is required");
+  const updated = await renameWorkspace(ctx.workspaceId, body.name.trim());
   return success(updated);
-}
+});

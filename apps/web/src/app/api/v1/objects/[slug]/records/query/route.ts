@@ -1,17 +1,18 @@
+import { handler, wholeNumber } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
 import { listRecords, assertRecord } from "@/services/records";
-import type { FilterGroup, SortConfig } from "@openclaw-crm/shared";
+import type { FilterGroup, SortConfig } from "@crm/shared";
 
 /** POST /api/v1/objects/[slug]/records/query
  *  Body: { limit?, offset?, filter?, sorts? }
  *  Supports compound AND/OR filters and multi-column sorting.
  */
-export async function POST(
+export const POST = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -20,8 +21,8 @@ export async function POST(
   if (!obj) return notFound("Object not found");
 
   const body = await req.json();
-  const limit = Math.min(Number(body.limit || 50), 200);
-  const offset = Number(body.offset || 0);
+  const limit = wholeNumber(body.limit, 50, 1, 200);
+  const offset = wholeNumber(body.offset, 0, 0);
 
   // Assert mode: upsert by matching attribute
   if (body.mode === "assert" && body.matchAttribute && body.values) {
@@ -45,4 +46,4 @@ export async function POST(
     records: result.records,
     pagination: { limit, offset, total: result.total },
   });
-}
+});

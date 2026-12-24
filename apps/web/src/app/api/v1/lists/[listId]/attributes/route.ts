@@ -1,3 +1,6 @@
+import { listHasAttribute } from "@/services/ownership";
+import { ATTRIBUTE_TYPES } from "@crm/shared";
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, badRequest, notFound, success } from "@/lib/api-utils";
 import {
@@ -9,32 +12,32 @@ import {
 } from "@/services/lists";
 
 /** GET /api/v1/lists/[listId]/attributes */
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ listId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const { listId } = await params;
-  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) {
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId, ctx.userId))) {
     return notFound("List not found");
   }
 
   const attrs = await getListAttributes(listId);
   return success(attrs);
-}
+});
 
 /** POST /api/v1/lists/[listId]/attributes */
-export async function POST(
+export const POST = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ listId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const { listId } = await params;
-  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) {
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId, ctx.userId))) {
     return notFound("List not found");
   }
 
@@ -44,41 +47,44 @@ export async function POST(
     return badRequest("slug, title, and type are required");
   }
 
+  if (!ATTRIBUTE_TYPES.includes(body.type)) return badRequest("Unknown attribute type");
+
   const attr = await createListAttribute(listId, body);
   return success(attr, 201);
-}
+});
 
 /** PATCH /api/v1/lists/[listId]/attributes — Update attribute (pass id in body) */
-export async function PATCH(
+export const PATCH = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ listId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const { listId } = await params;
-  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) {
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId, ctx.userId))) {
     return notFound("List not found");
   }
 
   const body = await req.json();
   if (!body.id) return badRequest("id is required");
 
+  if (!(await listHasAttribute(listId, String(body.id)))) return notFound("Attribute not found");
   const attr = await updateListAttribute(body.id, body);
   if (!attr) return notFound("Attribute not found");
   return success(attr);
-}
+});
 
 /** DELETE /api/v1/lists/[listId]/attributes — Delete attribute (pass id in body) */
-export async function DELETE(
+export const DELETE = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ listId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const { listId } = await params;
-  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) {
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId, ctx.userId))) {
     return notFound("List not found");
   }
 
@@ -86,7 +92,8 @@ export async function DELETE(
   const id = searchParams.get("id");
   if (!id) return badRequest("id query param is required");
 
+  if (!(await listHasAttribute(listId, id))) return notFound("Attribute not found");
   const attr = await deleteListAttribute(id);
   if (!attr) return notFound("Attribute not found");
   return success({ deleted: true });
-}
+});

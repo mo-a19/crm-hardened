@@ -1,14 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const publicPaths = ["/login", "/register", "/api/auth", "/docs", "/blog", "/compare"];
-const workspaceSetupPaths = ["/select-workspace", "/api/v1/workspaces"];
+const publicPaths = ["/login", "/register", "/api/auth"];
+const workspaceSetupPaths = ["/select-workspace", "/api/"];
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
   // Allow public paths and static assets
   if (
-    publicPaths.some((p) => pathname.startsWith(p)) ||
+    publicPaths.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ||
     pathname.startsWith("/_next") ||
     pathname.startsWith("/favicon") ||
     pathname === "/"
@@ -24,10 +24,8 @@ export function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // Allow public API spec endpoints and SEO files without auth
-  if (pathname === "/openapi.json" || pathname === "/llms.txt" || pathname === "/llms-api.txt" || pathname === "/llms-full.txt" || pathname === "/robots.txt" || pathname === "/sitemap.xml") {
-    return NextResponse.next();
-  }
+  // The API description is public
+  if (pathname === "/openapi.json") return NextResponse.next();
 
   // Check for Better Auth session cookie
   const sessionCookie =
@@ -35,6 +33,13 @@ export function middleware(req: NextRequest) {
     req.cookies.get("__Secure-better-auth.session_token");
 
   if (!sessionCookie) {
+    // A program that calls the API needs an answer, not the login page
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { error: { code: "UNAUTHORIZED", message: "Authentication required" } },
+        { status: 401 }
+      );
+    }
     const loginUrl = new URL("/login", req.url);
     loginUrl.searchParams.set("redirect", pathname);
     return NextResponse.redirect(loginUrl);

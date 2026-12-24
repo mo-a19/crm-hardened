@@ -1,12 +1,13 @@
+import { handler, wholeNumber } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
 import { listRecords, createRecord } from "@/services/records";
 
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -15,8 +16,8 @@ export async function GET(
   if (!obj) return notFound("Object not found");
 
   const { searchParams } = new URL(req.url);
-  const limit = Math.min(Number(searchParams.get("limit") || 50), 200);
-  const offset = Number(searchParams.get("offset") || 0);
+  const limit = wholeNumber(searchParams.get("limit"), 50, 1, 200);
+  const offset = wholeNumber(searchParams.get("offset"), 0, 0);
 
   const result = await listRecords(obj.id, { limit, offset });
 
@@ -24,12 +25,12 @@ export async function GET(
     records: result.records,
     pagination: { limit, offset, total: result.total },
   });
-}
+});
 
-export async function POST(
+export const POST = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -46,4 +47,4 @@ export async function POST(
 
   const record = await createRecord(obj.id, values, ctx.userId);
   return success(record, 201);
-}
+});

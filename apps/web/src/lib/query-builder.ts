@@ -1,11 +1,45 @@
-import { sql, eq, and, or, type SQL } from "drizzle-orm";
-import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@openclaw-crm/shared";
-import type { FilterCondition, FilterGroup, SortConfig } from "@openclaw-crm/shared";
+import { sql, and, or, type SQL } from "drizzle-orm";
+import { InputError } from "./errors";
+import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@crm/shared";
+import type { FilterCondition, FilterGroup, SortConfig } from "@crm/shared";
 
 interface AttributeInfo {
   id: string;
   slug: string;
   type: AttributeType;
+}
+
+/** Makes % and _ in a search match only themselves. */
+export function escapeLike(text: string) {
+  return text.replace(/[\\%_]/g, "\\$&");
+}
+
+const NUMBER_TYPES: AttributeType[] = ["number", "rating", "currency"];
+
+/** The stored value as something that can be compared: money by amount, a name or address as text. */
+function comparable(type: AttributeType): SQL {
+  if (type === "currency") return sql`(rv.json_value->>'amount')::numeric`;
+  const column = ATTRIBUTE_TYPE_COLUMN_MAP[type];
+  if (column === "json_value") {
+    return sql`(SELECT string_agg(part.value, ' ') FROM jsonb_each_text(rv.json_value) AS part)`;
+  }
+  return sql`rv.${sql.raw(column)}`;
+}
+
+/** The value a person typed, checked and given the right type. */
+function operand(type: AttributeType, value: unknown): SQL {
+  if (NUMBER_TYPES.includes(type)) {
+    const n = Number(value);
+    if (value === "" || value === null || value === undefined || !Number.isFinite(n)) throw new InputError("The filter needs a number");
+    return sql`${String(n)}::numeric`;
+  }
+  const column = ATTRIBUTE_TYPE_COLUMN_MAP[type];
+  if (column === "boolean_value") return sql`${String(value) === "true"}::boolean`;
+  if (column === "date_value" || column === "timestamp_value") {
+    if (Number.isNaN(new Date(String(value)).getTime())) throw new InputError("The filter needs a date");
+    return column === "date_value" ? sql`${String(value)}::date` : sql`${String(value)}::timestamp`;
+  }
+  return sql`${String(value ?? "")}::text`;
 }
 
 /**
@@ -16,7 +50,7 @@ export function buildFilterSQL(
   filter: FilterGroup,
   attrMap: Map<string, AttributeInfo>
 ): SQL | undefined {
-  if (!filter.conditions || filter.conditions.length === 0) return undefined;
+  if (!Array.isArray(filter.conditions) || filter.conditions.length === 0) return undefined;
 
   const parts: (SQL | undefined)[] = filter.conditions.map((cond) => {
     if ("operator" in cond && "conditions" in cond) {
@@ -38,7 +72,7 @@ function buildConditionSQL(
   attrMap: Map<string, AttributeInfo>
 ): SQL | undefined {
   const attr = attrMap.get(cond.attribute);
-  if (!attr) return undefined;
+  if (!attr) throw new InputError(`Unknown field: ${cond.attribute}`);
 
   const colName = ATTRIBUTE_TYPE_COLUMN_MAP[attr.type];
   const attrId = attr.id;
@@ -62,120 +96,48 @@ function buildConditionSQL(
     )`;
   }
 
-  const value = cond.value;
+  const { type } = attr;
+  const left = comparable(type);
+  const text = () => escapeLike(String(cond.value ?? ""));
+  const list = () => {
+    const values = Array.isArray(cond.value) ? cond.value : [cond.value];
+    if (values.length === 0) throw new InputError("The filter needs at least one value");
+    return sql.join(values.map((v) => operand(type, v)), sql`, `);
+  };
+  const matches = (test: SQL) => sql`EXISTS (
+    SELECT 1 FROM record_values rv
+    WHERE rv.record_id = records.id AND rv.attribute_id = ${attrId} AND ${test}
+  )`;
 
-  // Build the comparison expression based on operator + column type
-  let comparison: SQL;
-
+  // "is not" also has to find the records in which the field is empty
   switch (cond.operator) {
     case "equals":
-      if (colName === "number_value") {
-        comparison = sql`rv.${sql.raw(colName)} = ${String(value)}::numeric`;
-      } else if (colName === "boolean_value") {
-        comparison = sql`rv.${sql.raw(colName)} = ${value}::boolean`;
-      } else if (colName === "date_value") {
-        comparison = sql`rv.${sql.raw(colName)} = ${value}::date`;
-      } else if (colName === "referenced_record_id") {
-        comparison = sql`rv.${sql.raw(colName)} = ${value}`;
-      } else {
-        comparison = sql`rv.${sql.raw(colName)} = ${value}`;
-      }
-      break;
-
+      return matches(sql`${left} = ${operand(type, cond.value)}`);
     case "not_equals":
-      if (colName === "number_value") {
-        comparison = sql`rv.${sql.raw(colName)} != ${String(value)}::numeric`;
-      } else {
-        comparison = sql`rv.${sql.raw(colName)} != ${value}`;
-      }
-      break;
-
+      return sql`NOT ${matches(sql`${left} = ${operand(type, cond.value)}`)}`;
     case "contains":
-      comparison = sql`rv.${sql.raw(colName)} ILIKE ${"%" + value + "%"}`;
-      break;
-
+      return matches(sql`${left}::text ILIKE ${`%${text()}%`}`);
     case "not_contains":
-      comparison = sql`rv.${sql.raw(colName)} NOT ILIKE ${"%" + value + "%"}`;
-      break;
-
+      return sql`NOT ${matches(sql`${left}::text ILIKE ${`%${text()}%`}`)}`;
     case "starts_with":
-      comparison = sql`rv.${sql.raw(colName)} ILIKE ${value + "%"}`;
-      break;
-
+      return matches(sql`${left}::text ILIKE ${`${text()}%`}`);
     case "ends_with":
-      comparison = sql`rv.${sql.raw(colName)} ILIKE ${"%" + value}`;
-      break;
-
+      return matches(sql`${left}::text ILIKE ${`%${text()}`}`);
     case "greater_than":
-      if (colName === "number_value") {
-        comparison = sql`rv.${sql.raw(colName)} > ${String(value)}::numeric`;
-      } else if (colName === "date_value") {
-        comparison = sql`rv.${sql.raw(colName)} > ${value}::date`;
-      } else {
-        comparison = sql`rv.${sql.raw(colName)} > ${value}`;
-      }
-      break;
-
+      return matches(sql`${left} > ${operand(type, cond.value)}`);
     case "less_than":
-      if (colName === "number_value") {
-        comparison = sql`rv.${sql.raw(colName)} < ${String(value)}::numeric`;
-      } else if (colName === "date_value") {
-        comparison = sql`rv.${sql.raw(colName)} < ${value}::date`;
-      } else {
-        comparison = sql`rv.${sql.raw(colName)} < ${value}`;
-      }
-      break;
-
+      return matches(sql`${left} < ${operand(type, cond.value)}`);
     case "greater_than_or_equals":
-      if (colName === "number_value") {
-        comparison = sql`rv.${sql.raw(colName)} >= ${String(value)}::numeric`;
-      } else if (colName === "date_value") {
-        comparison = sql`rv.${sql.raw(colName)} >= ${value}::date`;
-      } else {
-        comparison = sql`rv.${sql.raw(colName)} >= ${value}`;
-      }
-      break;
-
+      return matches(sql`${left} >= ${operand(type, cond.value)}`);
     case "less_than_or_equals":
-      if (colName === "number_value") {
-        comparison = sql`rv.${sql.raw(colName)} <= ${String(value)}::numeric`;
-      } else if (colName === "date_value") {
-        comparison = sql`rv.${sql.raw(colName)} <= ${value}::date`;
-      } else {
-        comparison = sql`rv.${sql.raw(colName)} <= ${value}`;
-      }
-      break;
-
-    case "in": {
-      const arr = Array.isArray(value) ? value : [value];
-      if (colName === "number_value") {
-        const vals = arr.map((v) => `${Number(v)}`).join(",");
-        comparison = sql`rv.${sql.raw(colName)}::text IN (${sql.raw(vals)})`;
-      } else {
-        // Build a parameterized IN list
-        const placeholders = arr.map((v) => sql`${v}`);
-        comparison = sql`rv.${sql.raw(colName)} IN (${sql.join(placeholders, sql`, `)})`;
-      }
-      break;
-    }
-
-    case "not_in": {
-      const arr = Array.isArray(value) ? value : [value];
-      const placeholders = arr.map((v) => sql`${v}`);
-      comparison = sql`rv.${sql.raw(colName)} NOT IN (${sql.join(placeholders, sql`, `)})`;
-      break;
-    }
-
+      return matches(sql`${left} <= ${operand(type, cond.value)}`);
+    case "in":
+      return matches(sql`${left} IN (${list()})`);
+    case "not_in":
+      return sql`NOT ${matches(sql`${left} IN (${list()})`)}`;
     default:
-      return undefined;
+      throw new InputError("Unknown filter");
   }
-
-  return sql`EXISTS (
-    SELECT 1 FROM record_values rv
-    WHERE rv.record_id = records.id
-      AND rv.attribute_id = ${attrId}
-      AND ${comparison}
-  )`;
 }
 
 /**
@@ -194,11 +156,10 @@ export function buildSortExpressions(
     const attr = attrMap.get(sort.attribute);
     if (!attr) continue;
 
-    const colName = ATTRIBUTE_TYPE_COLUMN_MAP[attr.type];
     const dir = sort.direction === "desc" ? sql`DESC` : sql`ASC`;
 
     parts.push(
-      sql`(SELECT rv.${sql.raw(colName)} FROM record_values rv WHERE rv.record_id = records.id AND rv.attribute_id = ${attr.id} LIMIT 1) ${dir}`
+      sql`(SELECT ${comparable(attr.type)} FROM record_values rv WHERE rv.record_id = records.id AND rv.attribute_id = ${attr.id} ORDER BY rv.sort_order LIMIT 1) ${dir} NULLS LAST`
     );
   }
 

@@ -1,10 +1,13 @@
+import { handler } from "@/lib/handler";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { success, badRequest } from "@/lib/api-utils";
 import { createWorkspace, listUserWorkspaces } from "@/services/workspace";
 
 /** GET /api/v1/workspaces — List workspaces the current user belongs to */
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const session = await auth.api.getSession({ headers: req.headers });
   if (!session?.user?.id) {
     return NextResponse.json(
@@ -15,10 +18,12 @@ export async function GET(req: NextRequest) {
 
   const workspaces = await listUserWorkspaces(session.user.id);
   return success(workspaces);
-}
+});
 
 /** POST /api/v1/workspaces — Create a new workspace */
-export async function POST(req: NextRequest) {
+export const POST = handler(async (
+req: NextRequest
+) => {
   const session = await auth.api.getSession({ headers: req.headers });
   if (!session?.user?.id) {
     return NextResponse.json(
@@ -59,4 +64,4 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
-}
+});

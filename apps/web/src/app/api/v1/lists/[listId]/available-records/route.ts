@@ -1,17 +1,18 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, success } from "@/lib/api-utils";
 import { getList, getAvailableRecords, verifyListWorkspace } from "@/services/lists";
 
 /** GET /api/v1/lists/[listId]/available-records — Records not yet in this list */
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ listId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const { listId } = await params;
-  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) {
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId, ctx.userId))) {
     return notFound("List not found");
   }
 
@@ -23,4 +24,4 @@ export async function GET(
 
   const records = await getAvailableRecords(listId, list.objectId, search);
   return success(records);
-}
+});

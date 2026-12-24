@@ -6,7 +6,34 @@ import {
   users,
 } from "@/db/schema";
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import { requireMembers, requireRecords } from "./ownership";
+import { InputError } from "@/lib/errors";
 import { batchGetRecordDisplayNames } from "./display-names";
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function parseDeadline(raw: string | null | undefined) {
+  if (!raw) return null;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) throw new InputError("The deadline is not a valid date");
+  return date;
+}
+
+function requireContent(content: unknown) {
+  if (typeof content !== "string" || !content.trim()) throw new InputError("content is required");
+  return content.trim();
+}
+
+async function setLinks(tx: Transaction, taskId: string, recordIds?: string[], userIds?: string[]) {
+  if (recordIds) {
+    await tx.delete(taskRecords).where(eq(taskRecords.taskId, taskId));
+    if (recordIds.length > 0) await tx.insert(taskRecords).values(recordIds.map((recordId) => ({ taskId, recordId })));
+  }
+  if (userIds) {
+    await tx.delete(taskAssignees).where(eq(taskAssignees.taskId, taskId));
+    if (userIds.length > 0) await tx.insert(taskAssignees).values(userIds.map((userId) => ({ taskId, userId })));
+  }
+}
 
 export interface TaskData {
   id: string;
@@ -147,35 +174,16 @@ export async function createTask(
     assigneeIds?: string[];
   } = {}
 ) {
-  const [task] = await db
-    .insert(tasks)
-    .values({
-      content,
-      createdBy,
-      workspaceId,
-      deadline: options.deadline ? new Date(options.deadline) : null,
-    })
-    .returning();
+  const text = requireContent(content);
+  const deadline = parseDeadline(options.deadline);
+  const recordIds = await requireRecords(options.recordIds ?? [], workspaceId);
+  const assigneeIds = await requireMembers(options.assigneeIds ?? [], workspaceId);
 
-  // Link records
-  if (options.recordIds && options.recordIds.length > 0) {
-    await db.insert(taskRecords).values(
-      options.recordIds.map((recordId) => ({
-        taskId: task.id,
-        recordId,
-      }))
-    );
-  }
-
-  // Add assignees
-  if (options.assigneeIds && options.assigneeIds.length > 0) {
-    await db.insert(taskAssignees).values(
-      options.assigneeIds.map((userId) => ({
-        taskId: task.id,
-        userId,
-      }))
-    );
-  }
+  const task = await db.transaction(async (tx) => {
+    const [row] = await tx.insert(tasks).values({ content: text, createdBy, workspaceId, deadline }).returning();
+    await setLinks(tx, row.id, recordIds, assigneeIds);
+    return row;
+  });
 
   return (await enrichTasks([task]))[0];
 }
@@ -191,53 +199,29 @@ export async function updateTask(
     assigneeIds?: string[];
   }
 ) {
-  // Verify task belongs to workspace
-  const [existing] = await db
-    .select({ id: tasks.id })
-    .from(tasks)
-    .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
-    .limit(1);
-
-  if (!existing) return null;
-
-  const setValues: Record<string, unknown> = {};
-  if (updates.content !== undefined) setValues.content = updates.content;
-  if (updates.deadline !== undefined) {
-    setValues.deadline = updates.deadline ? new Date(updates.deadline) : null;
-  }
+  const setValues: Partial<typeof tasks.$inferInsert> = {};
+  if (updates.content !== undefined) setValues.content = requireContent(updates.content);
+  if (updates.deadline !== undefined) setValues.deadline = parseDeadline(updates.deadline);
   if (updates.isCompleted !== undefined) {
-    setValues.isCompleted = updates.isCompleted;
-    setValues.completedAt = updates.isCompleted ? new Date() : null;
+    setValues.isCompleted = updates.isCompleted === true;
+    setValues.completedAt = updates.isCompleted === true ? new Date() : null;
   }
+  const recordIds = updates.recordIds && (await requireRecords(updates.recordIds, workspaceId));
+  const assigneeIds = updates.assigneeIds && (await requireMembers(updates.assigneeIds, workspaceId));
 
-  if (Object.keys(setValues).length > 0) {
-    const [updated] = await db
-      .update(tasks)
-      .set(setValues)
-      .where(eq(tasks.id, taskId))
-      .returning();
-    if (!updated) return null;
-  }
-
-  // Replace linked records
-  if (updates.recordIds !== undefined) {
-    await db.delete(taskRecords).where(eq(taskRecords.taskId, taskId));
-    if (updates.recordIds.length > 0) {
-      await db.insert(taskRecords).values(
-        updates.recordIds.map((recordId) => ({ taskId, recordId }))
-      );
-    }
-  }
-
-  // Replace assignees
-  if (updates.assigneeIds !== undefined) {
-    await db.delete(taskAssignees).where(eq(taskAssignees.taskId, taskId));
-    if (updates.assigneeIds.length > 0) {
-      await db.insert(taskAssignees).values(
-        updates.assigneeIds.map((userId) => ({ taskId, userId }))
-      );
-    }
-  }
+  const found = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .limit(1)
+      .for("update");
+    if (!existing) return false;
+    if (Object.keys(setValues).length > 0) await tx.update(tasks).set(setValues).where(eq(tasks.id, taskId));
+    await setLinks(tx, taskId, recordIds, assigneeIds);
+    return true;
+  });
+  if (!found) return null;
 
   // Re-fetch the task to return enriched data
   const [task] = await db

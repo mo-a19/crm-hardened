@@ -1,3 +1,4 @@
+import { handler } from "@/lib/handler";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
@@ -6,7 +7,9 @@ import { eq, and } from "drizzle-orm";
 import { badRequest } from "@/lib/api-utils";
 
 /** POST /api/v1/workspaces/switch — Switch active workspace */
-export async function POST(req: NextRequest) {
+export const POST = handler(async (
+req: NextRequest
+) => {
   const session = await auth.api.getSession({ headers: req.headers });
   if (!session?.user?.id) {
     return NextResponse.json(
@@ -55,4 +58,4 @@ export async function POST(req: NextRequest) {
   });
 
   return response;
-}
+});

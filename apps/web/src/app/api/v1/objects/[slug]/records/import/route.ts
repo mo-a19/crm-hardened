@@ -1,3 +1,4 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
@@ -9,10 +10,10 @@ import { createRecord } from "@/services/records";
  * Each row is keyed by attribute slug with the appropriate value.
  * Returns: { created: number, errors: Array<{ row: number, message: string }> }
  */
-export async function POST(
+export const POST = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -57,4 +58,4 @@ export async function POST(
   }
 
   return success({ created, errors, total: rows.length });
-}
+});

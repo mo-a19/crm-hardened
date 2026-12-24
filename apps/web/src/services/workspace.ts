@@ -1,32 +1,35 @@
 import { db } from "@/db";
-import { workspaces, workspaceMembers, users, objects, attributes, statuses } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
-import { STANDARD_OBJECTS, DEAL_STAGES } from "@openclaw-crm/shared";
+import { apiKeys, workspaces, workspaceMembers, users, objects, attributes, statuses } from "@/db/schema";
+import { eq, and, isNull } from "drizzle-orm";
+import { InputError } from "@/lib/errors";
+import { STANDARD_OBJECTS, DEAL_STAGES } from "@crm/shared";
 
 // ─── Workspace ───────────────────────────────────────────────────────
 
+// `settings` holds the secret AI key, so it is never part of what a page or an API caller gets.
+const publicColumns = {
+  id: workspaces.id,
+  name: workspaces.name,
+  slug: workspaces.slug,
+  createdAt: workspaces.createdAt,
+  updatedAt: workspaces.updatedAt,
+};
+
 export async function getWorkspace(workspaceId: string) {
   const rows = await db
-    .select()
+    .select(publicColumns)
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId))
     .limit(1);
   return rows[0] ?? null;
 }
 
-export async function updateWorkspace(
-  workspaceId: string,
-  input: { name?: string; settings?: Record<string, unknown> }
-) {
+export async function renameWorkspace(workspaceId: string, name: string) {
   const [updated] = await db
     .update(workspaces)
-    .set({
-      ...(input.name !== undefined && { name: input.name }),
-      ...(input.settings !== undefined && { settings: input.settings }),
-      updatedAt: new Date(),
-    })
+    .set({ name, updatedAt: new Date() })
     .where(eq(workspaces.id, workspaceId))
-    .returning();
+    .returning(publicColumns);
   return updated;
 }
 
@@ -49,26 +52,29 @@ export async function createWorkspace(name: string, userId: string) {
     ? `${slug}-${crypto.randomUUID().slice(0, 8)}`
     : slug;
 
-  const [workspace] = await db
+  // All or nothing: a half-made workspace would have no People, Companies or Deals
+  return db.transaction(async (tx) => {
+  const [workspace] = await tx
     .insert(workspaces)
     .values({
       name,
       slug: finalSlug,
       settings: {},
     })
-    .returning();
+    .returning(publicColumns);
 
   // Add creator as admin
-  await db.insert(workspaceMembers).values({
+  await tx.insert(workspaceMembers).values({
     workspaceId: workspace.id,
     userId,
     role: "admin",
   });
 
   // Seed standard objects
-  await seedWorkspaceObjects(workspace.id);
+  await seedWorkspaceObjects(workspace.id, tx);
 
   return workspace;
+  });
 }
 
 /** List all workspaces a user is a member of */
@@ -88,9 +94,9 @@ export async function listUserWorkspaces(userId: string) {
 }
 
 /** Seed standard objects (People, Companies, Deals) + attributes + deal stages for a workspace */
-export async function seedWorkspaceObjects(workspaceId: string) {
+export async function seedWorkspaceObjects(workspaceId: string, tx: Pick<typeof db, "insert"> = db) {
   for (const stdObj of STANDARD_OBJECTS) {
-    const [object] = await db
+    const [object] = await tx
       .insert(objects)
       .values({
         workspaceId,
@@ -104,7 +110,7 @@ export async function seedWorkspaceObjects(workspaceId: string) {
 
     for (let i = 0; i < stdObj.attributes.length; i++) {
       const attr = stdObj.attributes[i];
-      const [attribute] = await db
+      const [attribute] = await tx
         .insert(attributes)
         .values({
           objectId: object.id,
@@ -123,7 +129,7 @@ export async function seedWorkspaceObjects(workspaceId: string) {
       // Create deal stages for the "stage" status attribute
       if (stdObj.slug === "deals" && attr.slug === "stage") {
         for (const stage of DEAL_STAGES) {
-          await db.insert(statuses).values({
+          await tx.insert(statuses).values({
             attributeId: attribute.id,
             title: stage.title,
             color: stage.color,
@@ -169,7 +175,7 @@ export async function addMemberByEmail(
     .limit(1);
 
   if (userRows.length === 0) {
-    throw new Error("No user found with that email address");
+    throw new InputError("No user found with that email address");
   }
 
   const user = userRows[0];
@@ -187,7 +193,7 @@ export async function addMemberByEmail(
     .limit(1);
 
   if (existing.length > 0) {
-    throw new Error("User is already a member of this workspace");
+    throw new InputError("User is already a member of this workspace");
   }
 
   const [member] = await db
@@ -203,57 +209,45 @@ export async function addMemberByEmail(
   };
 }
 
-export async function updateMemberRole(
-  workspaceId: string,
-  memberId: string,
-  role: "admin" | "member"
-) {
-  const [updated] = await db
-    .update(workspaceMembers)
-    .set({ role })
-    .where(
-      and(
-        eq(workspaceMembers.id, memberId),
-        eq(workspaceMembers.workspaceId, workspaceId)
-      )
-    )
-    .returning();
-  return updated ?? null;
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Locks the admins, so two admins cannot remove each other at the same moment. */
+async function requireAnotherAdmin(tx: Transaction, workspaceId: string, memberId: string) {
+  const admins = await tx
+    .select({ id: workspaceMembers.id })
+    .from(workspaceMembers)
+    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.role, "admin")))
+    .orderBy(workspaceMembers.id)
+    .for("update");
+  if (admins.length === 1 && admins[0].id === memberId) {
+    throw new InputError("A workspace needs at least one admin");
+  }
+}
+
+export async function updateMemberRole(workspaceId: string, memberId: string, role: "admin" | "member") {
+  return db.transaction(async (tx) => {
+    if (role === "member") await requireAnotherAdmin(tx, workspaceId, memberId);
+    const [updated] = await tx
+      .update(workspaceMembers)
+      .set({ role })
+      .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId)))
+      .returning();
+    return updated ?? null;
+  });
 }
 
 export async function removeMember(workspaceId: string, memberId: string) {
-  const rows = await db
-    .select()
-    .from(workspaceMembers)
-    .where(
-      and(
-        eq(workspaceMembers.id, memberId),
-        eq(workspaceMembers.workspaceId, workspaceId)
-      )
-    )
-    .limit(1);
-
-  if (rows.length === 0) return null;
-
-  // Don't allow removing the last admin
-  if (rows[0].role === "admin") {
-    const adminCount = await db
-      .select()
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.role, "admin")
-        )
-      );
-    if (adminCount.length <= 1) {
-      throw new Error("Cannot remove the last admin");
-    }
-  }
-
-  await db
-    .delete(workspaceMembers)
-    .where(eq(workspaceMembers.id, memberId));
-
-  return rows[0];
+  return db.transaction(async (tx) => {
+    await requireAnotherAdmin(tx, workspaceId, memberId);
+    const [removed] = await tx
+      .delete(workspaceMembers)
+      .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId)))
+      .returning();
+    if (!removed) return null;
+    await tx
+      .update(apiKeys)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(apiKeys.workspaceId, workspaceId), eq(apiKeys.userId, removed.userId), isNull(apiKeys.revokedAt)));
+    return removed;
+  });
 }

@@ -1,3 +1,4 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
@@ -5,10 +6,10 @@ import { getRecord } from "@/services/records";
 import { getNotesForRecord, createNote } from "@/services/notes";
 
 /** GET /api/v1/objects/[slug]/records/[recordId]/notes */
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; recordId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -21,13 +22,13 @@ export async function GET(
 
   const notes = await getNotesForRecord(recordId);
   return success(notes);
-}
+});
 
 /** POST /api/v1/objects/[slug]/records/[recordId]/notes */
-export async function POST(
+export const POST = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; recordId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -48,4 +49,4 @@ export async function POST(
   );
 
   return success(note, 201);
-}
+});

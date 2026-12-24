@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { notes, objects, records } from "@/db/schema";
-import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import { batchGetRecordDisplayNames } from "./display-names";
 
 export interface NoteData {
@@ -35,38 +35,25 @@ export async function verifyNoteWorkspace(noteId: string, workspaceId: string): 
 export async function listNotes(workspaceId: string, options: { limit?: number; offset?: number } = {}) {
   const { limit = 50, offset = 0 } = options;
 
-  // Get all records belonging to this workspace's objects
-  const workspaceObjects = await db
-    .select({ id: objects.id })
-    .from(objects)
-    .where(eq(objects.workspaceId, workspaceId));
-
-  if (workspaceObjects.length === 0) return { notes: [], total: 0 };
-
-  const objectIds = workspaceObjects.map((o) => o.id);
-
-  const workspaceRecords = await db
-    .select({ id: records.id })
-    .from(records)
-    .where(inArray(records.objectId, objectIds));
-
-  if (workspaceRecords.length === 0) return { notes: [], total: 0 };
-
-  const recordIds = workspaceRecords.map((r) => r.id);
-
-  const [noteRows, [countResult]] = await Promise.all([
+  const where = eq(objects.workspaceId, workspaceId);
+  const [joined, [countResult]] = await Promise.all([
     db
-      .select()
+      .select({ note: notes })
       .from(notes)
-      .where(inArray(notes.recordId, recordIds))
+      .innerJoin(records, eq(notes.recordId, records.id))
+      .innerJoin(objects, eq(records.objectId, objects.id))
+      .where(where)
       .orderBy(desc(notes.updatedAt))
       .limit(limit)
       .offset(offset),
     db
       .select({ count: sql<number>`count(*)` })
       .from(notes)
-      .where(inArray(notes.recordId, recordIds)),
+      .innerJoin(records, eq(notes.recordId, records.id))
+      .innerJoin(objects, eq(records.objectId, objects.id))
+      .where(where),
   ]);
+  const noteRows = joined.map((row) => row.note);
 
   // Batch-resolve display names for all records referenced by notes
   const noteRecordIds = [...new Set(noteRows.map((n) => n.recordId))];
@@ -121,7 +108,11 @@ export async function updateNote(
 ) {
   const [note] = await db
     .update(notes)
-    .set({ ...updates, updatedAt: new Date() })
+    .set({
+      ...(updates.title !== undefined && { title: updates.title }),
+      ...(updates.content !== undefined && { content: updates.content }),
+      updatedAt: new Date(),
+    })
     .where(eq(notes.id, noteId))
     .returning();
   return note;

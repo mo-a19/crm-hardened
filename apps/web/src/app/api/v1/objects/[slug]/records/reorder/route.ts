@@ -1,12 +1,13 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
 import { reorderRecords } from "@/services/records";
 
-export async function POST(
+export const POST = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -23,4 +24,4 @@ export async function POST(
 
   await reorderRecords(obj.id, recordIds);
   return success({ ok: true });
-}
+});

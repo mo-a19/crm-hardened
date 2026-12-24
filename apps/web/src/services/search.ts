@@ -1,6 +1,8 @@
 import { db } from "@/db";
 import { records, recordValues, objects, attributes, lists } from "@/db/schema";
 import { eq, and, sql, inArray, ilike, or } from "drizzle-orm";
+import { escapeLike } from "@/lib/query-builder";
+import { visibleTo } from "./lists";
 import { extractPersonalName } from "@/lib/display-name";
 
 // ─── Types ───────────────────────────────────────────────────────────
@@ -26,13 +28,13 @@ export interface SearchResult {
 export async function globalSearch(
   workspaceId: string,
   query: string,
-  options: { limit?: number } = {}
+  options: { limit?: number; userId: string }
 ): Promise<SearchResult[]> {
   const { limit = 20 } = options;
   if (!query || query.trim().length === 0) return [];
 
   const term = query.trim();
-  const likeTerm = `%${term}%`;
+  const likeTerm = `%${escapeLike(term)}%`;
 
   const results: SearchResult[] = [];
 
@@ -171,7 +173,8 @@ export async function globalSearch(
     .where(
       and(
         eq(objects.workspaceId, workspaceId),
-        ilike(lists.name, likeTerm)
+        ilike(lists.name, likeTerm),
+        visibleTo(options.userId)
       )
     )
     .limit(5);

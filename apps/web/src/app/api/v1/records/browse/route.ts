@@ -1,3 +1,4 @@
+import { handler, wholeNumber } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, success } from "@/lib/api-utils";
 import { db } from "@/db";
@@ -6,14 +7,13 @@ import { eq, inArray, desc } from "drizzle-orm";
 import { extractPersonalName } from "@/lib/display-name";
 
 /** GET /api/v1/records/browse — Browse recent records across all objects */
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  const limit = Math.min(
-    Number(req.nextUrl.searchParams.get("limit") || 20),
-    50
-  );
+  const limit = wholeNumber(req.nextUrl.searchParams.get("limit"), 20, 1, 50);
 
   // Get all objects in workspace
   const objs = await db
@@ -118,4 +118,4 @@ export async function GET(req: NextRequest) {
   });
 
   return success(results);
-}
+});

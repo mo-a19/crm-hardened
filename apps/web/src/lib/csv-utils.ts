@@ -18,8 +18,11 @@ interface RecordRow {
 }
 
 /** Escape a CSV cell value — quote if it contains comma, newline, or double-quote */
-function escapeCSV(value: string): string {
-  if (value.includes(",") || value.includes('"') || value.includes("\n")) {
+function escapeCSV(raw: string): string {
+  // Excel runs a cell that starts with one of these as a formula. Plain numbers and phone numbers are safe.
+  const risky = /^[=@\t\r]/.test(raw) || (/^[+-]/.test(raw) && !/^[+-][\d\s().,-]*$/.test(raw));
+  const value = risky ? `'${raw}` : raw;
+  if (value.includes("\r") || value.includes(",") || value.includes('"') || value.includes("\n")) {
     return `"${value.replace(/"/g, '""')}"`;
   }
   return value;
@@ -110,6 +113,9 @@ export function parseCSV(text: string): ParsedCSV {
   let current: string[] = [];
   let cell = "";
   let inQuotes = false;
+
+  // Excel puts an invisible mark in front of the first header
+  text = text.replace(/^\uFEFF/, "");
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];

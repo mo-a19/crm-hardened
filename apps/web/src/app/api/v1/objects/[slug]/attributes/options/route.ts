@@ -1,7 +1,8 @@
+import { findAttribute, ownsOption } from "@/services/ownership";
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import {
-  getAttributeById,
   listSelectOptions,
   createSelectOption,
   updateSelectOption,
@@ -12,7 +13,9 @@ import {
   deleteStatus,
 } from "@/services/attributes";
 
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -20,7 +23,7 @@ export async function GET(req: NextRequest) {
   const attributeId = searchParams.get("attributeId");
   if (!attributeId) return badRequest("attributeId is required");
 
-  const attr = await getAttributeById(attributeId);
+  const attr = await findAttribute(String(attributeId), ctx.workspaceId);
   if (!attr) return notFound("Attribute not found");
 
   if (attr.type === "select") {
@@ -33,9 +36,11 @@ export async function GET(req: NextRequest) {
   }
 
   return badRequest("Attribute is not a select or status type");
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -46,7 +51,7 @@ export async function POST(req: NextRequest) {
     return badRequest("attributeId and title are required");
   }
 
-  const attr = await getAttributeById(attributeId);
+  const attr = await findAttribute(String(attributeId), ctx.workspaceId);
   if (!attr) return notFound("Attribute not found");
 
   if (attr.type === "select") {
@@ -59,9 +64,11 @@ export async function POST(req: NextRequest) {
   }
 
   return badRequest("Attribute is not a select or status type");
-}
+});
 
-export async function PATCH(req: NextRequest) {
+export const PATCH = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -70,6 +77,12 @@ export async function PATCH(req: NextRequest) {
 
   if (!optionId || !attributeType) {
     return badRequest("optionId and attributeType are required");
+  }
+  if (attributeType !== "select" && attributeType !== "status") {
+    return badRequest("attributeType must be 'select' or 'status'");
+  }
+  if (!(await ownsOption(String(optionId), attributeType, ctx.workspaceId))) {
+    return notFound("Option not found");
   }
 
   if (attributeType === "select") {
@@ -84,9 +97,11 @@ export async function PATCH(req: NextRequest) {
   }
 
   return badRequest("attributeType must be 'select' or 'status'");
-}
+});
 
-export async function DELETE(req: NextRequest) {
+export const DELETE = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -96,6 +111,12 @@ export async function DELETE(req: NextRequest) {
 
   if (!optionId || !attributeType) {
     return badRequest("optionId and attributeType query parameters are required");
+  }
+  if (attributeType !== "select" && attributeType !== "status") {
+    return badRequest("attributeType must be 'select' or 'status'");
+  }
+  if (!(await ownsOption(String(optionId), attributeType, ctx.workspaceId))) {
+    return notFound("Option not found");
   }
 
   if (attributeType === "select") {
@@ -110,4 +131,4 @@ export async function DELETE(req: NextRequest) {
   }
 
   return badRequest("attributeType must be 'select' or 'status'");
-}
+});

@@ -1,3 +1,4 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
@@ -5,10 +6,10 @@ import { getTasksForRecord } from "@/services/tasks";
 import { getRecord } from "@/services/records";
 
 /** GET /api/v1/objects/[slug]/records/[recordId]/tasks */
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; recordId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -21,4 +22,4 @@ export async function GET(
 
   const tasks = await getTasksForRecord(recordId);
   return success(tasks);
-}
+});

@@ -1,10 +1,13 @@
 import { db } from "@/db";
-import { records, recordValues, attributes, objects } from "@/db/schema";
-import { eq, and, inArray, desc, asc, sql, type SQL } from "drizzle-orm";
-import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@openclaw-crm/shared";
-import type { FilterGroup, SortConfig } from "@openclaw-crm/shared";
+import { records, recordValues, attributes, objects, selectOptions, statuses } from "@/db/schema";
+import { eq, and, inArray, desc, asc, ne, sql } from "drizzle-orm";
+import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@crm/shared";
+import type { FilterGroup, SortConfig } from "@crm/shared";
 import { extractPersonalName } from "@/lib/display-name";
 import { buildFilterSQL, buildSortExpressions } from "@/lib/query-builder";
+import { InputError } from "@/lib/errors";
+import { cleanValue, isEmptyValue } from "./record-values";
+import { requireMembers, requireRecords } from "./ownership";
 import { batchGetRecordDisplayNames } from "./display-names";
 
 // ─── Types ───────────────────────────────────────────────────────────
@@ -13,7 +16,10 @@ interface AttributeInfo {
   id: string;
   slug: string;
   type: AttributeType;
+  title: string;
   isMultiselect: boolean;
+  isRequired: boolean;
+  isUnique: boolean;
 }
 
 /** Flat record with values keyed by attribute slug */
@@ -44,7 +50,10 @@ async function loadAttributes(objectId: string) {
       id: a.id,
       slug: a.slug,
       type: a.type as AttributeType,
+      title: a.title,
       isMultiselect: a.isMultiselect,
+      isRequired: a.isRequired,
+      isUnique: a.isUnique,
     };
     bySlug.set(a.slug, info);
     byId.set(a.id, info);
@@ -76,14 +85,14 @@ function extractValue(row: typeof recordValues.$inferSelect, attrType: Attribute
   }
 }
 
-/** Build the insert fields for a single value row. Returns null if the value is invalid. */
+/** Build the insert fields for one value that cleanValue has already checked. */
 function buildValueRow(
   recordId: string,
   attrInfo: AttributeInfo,
   value: unknown,
   sortOrder: number,
   createdBy: string | null
-): typeof recordValues.$inferInsert | null {
+): typeof recordValues.$inferInsert {
   const column = ATTRIBUTE_TYPE_COLUMN_MAP[attrInfo.type];
   const base: typeof recordValues.$inferInsert = {
     recordId,
@@ -103,7 +112,7 @@ function buildValueRow(
       base.dateValue = value as string;
       break;
     case "timestamp_value":
-      base.timestampValue = value instanceof Date ? value : new Date(value as string);
+      base.timestampValue = value as Date;
       break;
     case "boolean_value":
       base.booleanValue = value as boolean;
@@ -111,15 +120,9 @@ function buildValueRow(
     case "json_value":
       base.jsonValue = value;
       break;
-    case "referenced_record_id": {
-      const id = value as string;
-      // Validate UUID format to prevent FK violations
-      if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
-        return null; // Skip invalid record references
-      }
-      base.referencedRecordId = id;
+    case "referenced_record_id":
+      base.referencedRecordId = value as string;
       break;
-    }
   }
 
   return base;
@@ -349,24 +352,115 @@ export async function getRecord(objectId: string, recordId: string) {
   return (await hydrateRecords(recordRows, valueRows, byId))[0];
 }
 
-export async function createRecord(
-  objectId: string,
-  input: Record<string, unknown>,
-  createdBy: string | null
-) {
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type ValueRow = typeof recordValues.$inferInsert;
+
+/**
+ * Checks everything that was sent and prepares the rows to store. Nothing is
+ * written here, so a wrong value can never leave a record half saved.
+ */
+async function prepareValues(objectId: string, input: Record<string, unknown>, createdBy: string | null) {
   const { bySlug } = await loadAttributes(objectId);
+  const [object] = await db.select({ workspaceId: objects.workspaceId }).from(objects).where(eq(objects.id, objectId)).limit(1);
+  if (!object) throw new InputError("Object not found");
 
-  // Insert record row
-  const [record] = await db
-    .insert(records)
-    .values({ objectId, createdBy })
-    .returning();
+  const fields: { attr: AttributeInfo; values: unknown[] }[] = [];
+  const linked: string[] = [];
+  const people: string[] = [];
 
-  // Insert value rows
-  await writeValues(record.id, input, bySlug, createdBy);
+  for (const [slug, raw] of Object.entries(input)) {
+    const attr = bySlug.get(slug);
+    if (!attr) throw new InputError(`Unknown field: ${slug}`);
 
-  // Return hydrated
-  return getRecord(objectId, record.id);
+    const list = attr.isMultiselect && Array.isArray(raw) ? raw : [raw];
+    let values = list.filter((v) => !isEmptyValue(v)).map((v) => cleanValue(attr.type, attr.title, v));
+    if (attr.type === "select" || attr.type === "status") values = await toOptionIds(attr, values as string[]);
+    if (attr.type === "record_reference") linked.push(...(values as string[]));
+    if (attr.type === "actor_reference") people.push(...(values as string[]));
+    if (values.length === 0 && attr.isRequired) throw new InputError(`${attr.title} is required`);
+    fields.push({ attr, values: attr.type === "currency" || attr.type === "location" ? values : [...new Set(values)] });
+  }
+
+  await requireRecords(linked, object.workspaceId);
+  await requireMembers(people, object.workspaceId);
+
+  return {
+    bySlug,
+    fields,
+    rowsFor: (recordId: string): ValueRow[] =>
+      fields.flatMap(({ attr, values }) => values.map((value, i) => buildValueRow(recordId, attr, value, i, createdBy))),
+  };
+}
+
+/** Options and stages are stored by id. A title, as in a CSV file or from the AI, is looked up. */
+async function toOptionIds(attr: AttributeInfo, values: string[]) {
+  if (values.length === 0) return [];
+  const table = attr.type === "select" ? selectOptions : statuses;
+  const options = await db.select({ id: table.id, title: table.title }).from(table).where(eq(table.attributeId, attr.id));
+  return values.map((value) => {
+    const match = options.find((o) => o.id === value) ?? options.find((o) => o.title.toLowerCase() === value.toLowerCase());
+    if (!match) throw new InputError(`${attr.title}: "${value}" is not one of the choices`);
+    return match.id;
+  });
+}
+
+/** Two people saving the same unique value at once are handled one after the other. */
+async function requireUnique(
+  tx: Transaction,
+  objectId: string,
+  fields: { attr: AttributeInfo; values: unknown[] }[],
+  recordId: string | null
+) {
+  const unique = fields.filter(({ attr, values }) => attr.isUnique && values.length > 0);
+  if (unique.length === 0) return;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${objectId}))`);
+
+  for (const { attr, values } of unique) {
+    const column = ATTRIBUTE_TYPE_COLUMN_MAP[attr.type];
+    if (column !== "text_value" && column !== "number_value") continue;
+    for (const value of values) {
+      const [taken] = await tx
+        .select({ id: recordValues.recordId })
+        .from(recordValues)
+        .where(
+          and(
+            eq(recordValues.attributeId, attr.id),
+            column === "text_value"
+              ? sql`lower(${recordValues.textValue}) = lower(${String(value)})`
+              : eq(recordValues.numberValue, String(value)),
+            recordId ? ne(recordValues.recordId, recordId) : undefined
+          )
+        )
+        .limit(1);
+      if (taken) throw new InputError(`${attr.title}: "${value}" is already used by another record`);
+    }
+  }
+}
+
+export async function createRecord(objectId: string, input: Record<string, unknown>, createdBy: string | null) {
+  const { bySlug, fields, rowsFor } = await prepareValues(objectId, input, createdBy);
+
+  const defaults: ValueRow[] = [];
+  for (const attr of bySlug.values()) {
+    if (!attr.isRequired || fields.some((f) => f.attr.id === attr.id)) continue;
+    // A new deal without a stage starts in the first stage
+    const [first] =
+      attr.type === "status"
+        ? await db.select().from(statuses).where(eq(statuses.attributeId, attr.id)).orderBy(asc(statuses.sortOrder)).limit(1)
+        : [];
+    if (!first) throw new InputError(`${attr.title} is required`);
+    defaults.push(buildValueRow("", attr, first.id, 0, createdBy));
+  }
+
+  const recordId = await db.transaction(async (tx) => {
+    await requireUnique(tx, objectId, fields, null);
+    const [record] = await tx.insert(records).values({ objectId, createdBy }).returning();
+    const rows = [...rowsFor(record.id), ...defaults.map((row) => ({ ...row, recordId: record.id }))];
+    if (rows.length > 0) await tx.insert(recordValues).values(rows);
+    return record.id;
+  });
+
+  return getRecord(objectId, recordId);
 }
 
 export async function updateRecord(
@@ -375,43 +469,28 @@ export async function updateRecord(
   input: Record<string, unknown>,
   updatedBy: string | null
 ) {
-  const { bySlug } = await loadAttributes(objectId);
+  const { fields, rowsFor } = await prepareValues(objectId, input, updatedBy);
 
-  // Check record exists
-  const existing = await db
-    .select()
-    .from(records)
-    .where(and(eq(records.id, recordId), eq(records.objectId, objectId)))
-    .limit(1);
+  const found = await db.transaction(async (tx) => {
+    const [record] = await tx
+      .update(records)
+      .set({ updatedAt: new Date() })
+      .where(and(eq(records.id, recordId), eq(records.objectId, objectId)))
+      .returning({ id: records.id });
+    if (!record) return false;
 
-  if (existing.length === 0) return null;
+    await requireUnique(tx, objectId, fields, recordId);
+    if (fields.length > 0) {
+      await tx
+        .delete(recordValues)
+        .where(and(eq(recordValues.recordId, recordId), inArray(recordValues.attributeId, fields.map((f) => f.attr.id))));
+    }
+    const rows = rowsFor(recordId);
+    if (rows.length > 0) await tx.insert(recordValues).values(rows);
+    return true;
+  });
 
-  // Update timestamp
-  await db
-    .update(records)
-    .set({ updatedAt: new Date() })
-    .where(eq(records.id, recordId));
-
-  // Delete existing values for the attributes being updated, then insert new
-  for (const [slug, value] of Object.entries(input)) {
-    const attrInfo = bySlug.get(slug);
-    if (!attrInfo) continue;
-
-    // Delete old values for this attribute
-    await db
-      .delete(recordValues)
-      .where(
-        and(
-          eq(recordValues.recordId, recordId),
-          eq(recordValues.attributeId, attrInfo.id)
-        )
-      );
-  }
-
-  // Write new values
-  await writeValues(recordId, input, bySlug, updatedBy);
-
-  return getRecord(objectId, recordId);
+  return found ? getRecord(objectId, recordId) : null;
 }
 
 export async function deleteRecord(objectId: string, recordId: string) {
@@ -425,36 +504,6 @@ export async function deleteRecord(objectId: string, recordId: string) {
 
   await db.delete(records).where(eq(records.id, recordId));
   return existing[0];
-}
-
-/** Write attribute values for a record */
-async function writeValues(
-  recordId: string,
-  input: Record<string, unknown>,
-  bySlug: Map<string, AttributeInfo>,
-  createdBy: string | null
-) {
-  const rows: (typeof recordValues.$inferInsert)[] = [];
-
-  for (const [slug, value] of Object.entries(input)) {
-    const attrInfo = bySlug.get(slug);
-    if (!attrInfo) continue;
-    if (value === null || value === undefined) continue;
-
-    if (attrInfo.isMultiselect && Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) {
-        const row = buildValueRow(recordId, attrInfo, value[i], i, createdBy);
-        if (row) rows.push(row);
-      }
-    } else {
-      const row = buildValueRow(recordId, attrInfo, value, 0, createdBy);
-      if (row) rows.push(row);
-    }
-  }
-
-  if (rows.length > 0) {
-    await db.insert(recordValues).values(rows);
-  }
 }
 
 /** Get records that reference a given record (reverse lookups) */
@@ -562,7 +611,9 @@ export async function assertRecord(
   const { bySlug } = await loadAttributes(objectId);
 
   const attrInfo = bySlug.get(matchAttribute);
-  if (!attrInfo) throw new Error(`Unknown attribute: ${matchAttribute}`);
+  if (!attrInfo) throw new InputError(`Unknown field: ${matchAttribute}`);
+  if (isEmptyValue(matchValue)) throw new InputError("matchValue is required");
+  const wanted = String(cleanValue(attrInfo.type, attrInfo.title, matchValue));
 
   const column = ATTRIBUTE_TYPE_COLUMN_MAP[attrInfo.type];
 
@@ -576,7 +627,7 @@ export async function assertRecord(
       .where(
         and(
           eq(recordValues.attributeId, attrInfo.id),
-          eq(recordValues.textValue, matchValue as string)
+          sql`lower(${recordValues.textValue}) = lower(${wanted})`
         )
       )
       .limit(1);
@@ -588,11 +639,13 @@ export async function assertRecord(
       .where(
         and(
           eq(recordValues.attributeId, attrInfo.id),
-          eq(recordValues.numberValue, String(matchValue))
+          eq(recordValues.numberValue, wanted)
         )
       )
       .limit(1);
     existingRecordId = rows[0]?.recordId ?? null;
+  } else {
+    throw new InputError(`${attrInfo.title} cannot be used to find a record`);
   }
 
   if (existingRecordId) {
@@ -617,9 +670,9 @@ export async function assertRecord(
 export async function reorderRecords(objectId: string, orderedRecordIds: string[]) {
   if (orderedRecordIds.length === 0) return;
 
-  const updates = orderedRecordIds.map((id, index) =>
-    db.update(records).set({ sortOrder: index }).where(and(eq(records.id, id), eq(records.objectId, objectId)))
-  );
-
-  await Promise.all(updates);
+  await db.transaction(async (tx) => {
+    for (const [index, id] of orderedRecordIds.entries()) {
+      await tx.update(records).set({ sortOrder: index }).where(and(eq(records.id, id), eq(records.objectId, objectId)));
+    }
+  });
 }

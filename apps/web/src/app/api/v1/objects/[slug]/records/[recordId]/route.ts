@@ -1,12 +1,13 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
 import { getRecord, updateRecord, deleteRecord } from "@/services/records";
 
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; recordId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -18,12 +19,12 @@ export async function GET(
   if (!record) return notFound("Record not found");
 
   return success(record);
-}
+});
 
-export async function PATCH(
+export const PATCH = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; recordId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -42,12 +43,12 @@ export async function PATCH(
   if (!record) return notFound("Record not found");
 
   return success(record);
-}
+});
 
-export async function DELETE(
+export const DELETE = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; recordId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -59,4 +60,4 @@ export async function DELETE(
   if (!deleted) return notFound("Record not found");
 
   return success({ id: deleted.id, deleted: true });
-}
+});

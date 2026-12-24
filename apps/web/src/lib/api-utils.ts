@@ -27,7 +27,7 @@ export async function getAuthContext(req: NextRequest): Promise<AuthContext | nu
   if (authHeader?.startsWith("Bearer ")) {
     const token = authHeader.slice(7);
     if (token.startsWith("oc_sk_")) {
-      return getApiKeyAuthContext(token);
+      return getApiKeyAuthContext(token, req.method);
     }
   }
 
@@ -94,7 +94,7 @@ export async function getAuthContext(req: NextRequest): Promise<AuthContext | nu
   return null;
 }
 
-async function getApiKeyAuthContext(token: string): Promise<AuthContext | null> {
+async function getApiKeyAuthContext(token: string, method: string): Promise<AuthContext | null> {
   const keyHash = hashApiKey(token);
 
   const keys = await db
@@ -103,6 +103,7 @@ async function getApiKeyAuthContext(token: string): Promise<AuthContext | null> 
       userId: apiKeys.userId,
       workspaceId: apiKeys.workspaceId,
       expiresAt: apiKeys.expiresAt,
+      scopes: apiKeys.scopes,
     })
     .from(apiKeys)
     .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
@@ -118,6 +119,8 @@ async function getApiKeyAuthContext(token: string): Promise<AuthContext | null> 
   if (key.expiresAt && key.expiresAt < new Date()) {
     return null;
   }
+
+  if (!scopeAllows(key.scopes, method)) return null;
 
   // Fire-and-forget: update last_used_at
   db.update(apiKeys)
@@ -138,7 +141,9 @@ async function getApiKeyAuthContext(token: string): Promise<AuthContext | null> 
     )
     .limit(1);
 
-  const role = memberships.length > 0 ? memberships[0].role : "member";
+  // A key stops working the moment its owner leaves the workspace
+  if (memberships.length === 0) return null;
+  const role = memberships[0].role;
 
   return {
     userId: key.userId,
@@ -146,6 +151,18 @@ async function getApiKeyAuthContext(token: string): Promise<AuthContext | null> 
     workspaceRole: role,
     authMethod: "api_key",
   };
+}
+
+/** "*" may do everything, "read" may only look. */
+export function scopeAllows(rawScopes: string, method: string) {
+  let scopes: unknown;
+  try {
+    scopes = JSON.parse(rawScopes);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(scopes)) return false;
+  return scopes.includes("*") || (scopes.includes("read") && ["GET", "HEAD"].includes(method));
 }
 
 /** Return a 401 JSON response */
@@ -178,6 +195,15 @@ export function requireAdmin(ctx: AuthContext): NextResponse | null {
     return forbidden("Admin access required");
   }
   return null;
+}
+
+/**
+ * Members, API keys and the AI key may only be managed by an admin who is
+ * signed in, never with an API key: a leaked key must not be able to make more keys.
+ */
+export function requireSignedInAdmin(ctx: AuthContext): NextResponse | null {
+  if (ctx.authMethod === "api_key") return forbidden("Please sign in to do this");
+  return requireAdmin(ctx);
 }
 
 /** Return a 400 JSON response */

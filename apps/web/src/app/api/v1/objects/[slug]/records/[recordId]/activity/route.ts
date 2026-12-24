@@ -1,15 +1,16 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
 import { getRecord } from "@/services/records";
 import { db } from "@/db";
 import { notes, tasks, taskRecords } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, inArray } from "drizzle-orm";
 
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; recordId: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -38,7 +39,7 @@ export async function GET(
         .select()
         .from(tasks)
         .where(
-          eq(tasks.id, taskLinks[0].taskId) // simplified - get linked tasks
+          inArray(tasks.id, taskLinks.map((link) => link.taskId))
         )
         .orderBy(desc(tasks.createdAt))
     : [];
@@ -77,4 +78,4 @@ export async function GET(
   activities.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   return success(activities);
-}
+});

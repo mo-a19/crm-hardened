@@ -1,5 +1,6 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, success, badRequest } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, requireSignedInAdmin, success, badRequest } from "@/lib/api-utils";
 import { db } from "@/db";
 import { workspaces } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -9,9 +10,13 @@ interface WorkspaceSettings {
   openrouterModel?: string;
 }
 
-export async function POST(req: NextRequest) {
+export const POST = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
+  const adminCheck = requireSignedInAdmin(ctx);
+  if (adminCheck) return adminCheck;
 
   const body = await req.json();
   let { apiKey, model } = body as { apiKey?: string; model?: string };
@@ -65,4 +70,4 @@ export async function POST(req: NextRequest) {
       error: e instanceof Error ? e.message : "Connection failed",
     });
   }
-}
+});

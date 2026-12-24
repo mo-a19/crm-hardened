@@ -1,7 +1,10 @@
+import { dbErrorCode } from "@/lib/errors";
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, requireAdmin, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
 import {
+  getAttributeById,
   listAttributes,
   createAttribute,
   updateAttribute,
@@ -13,12 +16,12 @@ import {
   updateStatus,
   deleteStatus,
 } from "@/services/attributes";
-import { ATTRIBUTE_TYPES } from "@openclaw-crm/shared";
+import { ATTRIBUTE_TYPES } from "@crm/shared";
 
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -28,12 +31,12 @@ export async function GET(
 
   const data = await listAttributes(obj.id);
   return success(data);
-}
+});
 
-export async function POST(
+export const POST = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -84,19 +87,23 @@ export async function POST(
 
     return success(attr, 201);
   } catch (e: any) {
-    if (e.code === "23505") {
+    if (dbErrorCode(e) === "23505") {
       return badRequest("An attribute with this slug already exists on this object");
     }
     throw e;
   }
-}
+});
 
-export async function PATCH(
+export const PATCH = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
+
+  const { slug } = await params;
+  const obj = await getObjectBySlug(ctx.workspaceId, slug);
+  if (!obj) return notFound("Object not found");
 
   const body = await req.json();
   const { attributeId, ...input } = body;
@@ -106,6 +113,8 @@ export async function PATCH(
   }
 
   try {
+    const current = await getAttributeById(String(attributeId));
+    if (current?.objectId !== obj.id) return notFound("Attribute not found");
     const updated = await updateAttribute(attributeId, input);
     if (!updated) return notFound("Attribute not found");
     return success(updated);
@@ -115,14 +124,22 @@ export async function PATCH(
     }
     throw e;
   }
-}
+});
 
-export async function DELETE(
+export const DELETE = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
+
+  // Deleting a field deletes its values in every record
+  const adminCheck = requireAdmin(ctx);
+  if (adminCheck) return adminCheck;
+
+  const { slug } = await params;
+  const obj = await getObjectBySlug(ctx.workspaceId, slug);
+  if (!obj) return notFound("Object not found");
 
   const { searchParams } = new URL(req.url);
   const attributeId = searchParams.get("attributeId");
@@ -132,6 +149,8 @@ export async function DELETE(
   }
 
   try {
+    const current = await getAttributeById(attributeId);
+    if (current?.objectId !== obj.id) return notFound("Attribute not found");
     const deleted = await deleteAttribute(attributeId);
     if (!deleted) return notFound("Attribute not found");
     return success(deleted);
@@ -141,4 +160,4 @@ export async function DELETE(
     }
     throw e;
   }
-}
+});

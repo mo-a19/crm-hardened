@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, integer, jsonb, index } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, integer, jsonb, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { objects, attributeTypeEnum } from "./objects";
 import { records } from "./records";
 import { users } from "./auth";
@@ -25,7 +25,9 @@ export const listAttributes = pgTable("list_attributes", {
   type: attributeTypeEnum("type").notNull(),
   config: jsonb("config").default({}),
   sortOrder: integer("sort_order").notNull().default(0),
-});
+}, (table) => [
+  uniqueIndex("list_attributes_list_slug").on(table.listId, table.slug),
+]);
 
 export const listEntries = pgTable(
   "list_entries",
@@ -41,7 +43,7 @@ export const listEntries = pgTable(
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   },
   (table) => [
-    index("list_entries_list_record").on(table.listId, table.recordId),
+    uniqueIndex("list_entries_list_record_unique").on(table.listId, table.recordId),
   ]
 );
 

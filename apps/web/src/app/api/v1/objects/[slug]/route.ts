@@ -1,11 +1,12 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success, requireAdmin } from "@/lib/api-utils";
 import { getObjectWithAttributes, updateObject, deleteObject } from "@/services/objects";
 
-export async function GET(
+export const GET = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -14,12 +15,12 @@ export async function GET(
   if (!obj) return notFound("Object not found");
 
   return success(obj);
-}
+});
 
-export async function PATCH(
+export const PATCH = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -30,12 +31,12 @@ export async function PATCH(
   if (!updated) return notFound("Object not found");
 
   return success(updated);
-}
+});
 
-export async function DELETE(
+export const DELETE = handler(async (
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
-) {
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
   const adminCheck = requireAdmin(ctx);
@@ -53,4 +54,4 @@ export async function DELETE(
     }
     throw e;
   }
-}
+});

@@ -1,16 +1,21 @@
+import { handler } from "@/lib/handler";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, success, badRequest } from "@/lib/api-utils";
 import { listConversations, createConversation } from "@/services/ai-chat";
 
-export async function GET(req: NextRequest) {
+export const GET = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
   const convs = await listConversations(ctx.userId, ctx.workspaceId);
   return success(convs);
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = handler(async (
+req: NextRequest
+) => {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -19,4 +24,4 @@ export async function POST(req: NextRequest) {
 
   const conv = await createConversation(ctx.userId, ctx.workspaceId, { title, model });
   return success(conv, 201);
-}
+});
