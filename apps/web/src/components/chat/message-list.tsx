@@ -314,10 +314,16 @@ function InlineMarkdown({ line }: { line: string }) {
     return <span className="block pl-2">{numMatch[1]}. {numMatch[2]}</span>;
   }
 
-  // Bold + inline code
-  const formatted = line
-    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, '<code class="bg-background rounded px-1 py-0.5 text-xs">$1</code>');
-
-  return <span dangerouslySetInnerHTML={{ __html: formatted }} />;
+  // Bold + inline code, built as elements so that text can never become HTML
+  return (
+    <span>
+      {line.split(/(\*\*.+?\*\*|`[^`]+`)/g).map((part, i) => {
+        if (/^\*\*.+\*\*$/.test(part)) return <strong key={i}>{part.slice(2, -2)}</strong>;
+        if (/^`[^`]+`$/.test(part)) {
+          return <code key={i} className="bg-background rounded px-1 py-0.5 text-xs">{part.slice(1, -1)}</code>;
+        }
+        return part;
+      })}
+    </span>
+  );
 }

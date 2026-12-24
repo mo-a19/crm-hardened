@@ -45,6 +45,7 @@ export default function ChatPage() {
   const [streamingContent, setStreamingContent] = useState("");
   const [pendingToolCall, setPendingToolCall] = useState<PendingToolCall | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [chatError, setChatError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const isStreamingRef = useRef(false);
 
@@ -164,8 +165,7 @@ export default function ChatPage() {
           break;
 
         case "error":
-          accumulatedRef.current += `\n\nError: ${parsed.error}`;
-          setStreamingContent(accumulatedRef.current);
+          setChatError(parsed.error);
           break;
       }
     } catch {
@@ -228,6 +228,7 @@ export default function ChatPage() {
 
     const userMessage = input.trim();
     setInput("");
+    setChatError("");
     setStreaming(true);
     isStreamingRef.current = true;
     setStreamingContent("");
@@ -255,9 +256,10 @@ export default function ChatPage() {
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        setStreamingContent(
-          `Error: ${(err as { error?: { message?: string } }).error?.message || "Failed to get response"}`
-        );
+        // The question was not saved, so give the text back
+        setChatError(err?.error?.message || "There was no answer. Please try again.");
+        setInput(userMessage);
+        setMessages((prev) => prev.filter((m) => m.id !== tempMsg.id));
         setStreaming(false);
         isStreamingRef.current = false;
         return;
@@ -268,7 +270,7 @@ export default function ChatPage() {
       if (e instanceof DOMException && e.name === "AbortError") {
         // User cancelled
       } else {
-        setStreamingContent("Connection error. Please try again.");
+        setChatError("There is no connection. Please try again.");
       }
     }
 
@@ -276,10 +278,11 @@ export default function ChatPage() {
     await finishStreaming(convId);
   }, [input, streaming, activeConvId]);
 
-  async function handleApprove() {
+  async function answerToolCall(approved: boolean) {
     if (!pendingToolCall || !activeConvId) return;
     setConfirmLoading(true);
     setStreamingContent("");
+    setChatError("");
 
     try {
       const res = await fetch("/api/v1/chat/tool-confirm", {
@@ -289,56 +292,20 @@ export default function ChatPage() {
           conversationId: activeConvId,
           messageId: pendingToolCall.messageId,
           toolCallId: pendingToolCall.toolCallId,
-          approved: true,
+          approved,
         }),
       });
-
       setPendingToolCall(null);
 
-      if (!res.ok) {
-        setConfirmLoading(false);
-        return;
+      if (res.ok) {
+        setStreaming(true);
+        await consumeSSEStream(res.body!.getReader());
+      } else {
+        const err = await res.json().catch(() => null);
+        setChatError(err?.error?.message || "Your answer was not saved. Please try again.");
       }
-
-      // Stream the continuation response
-      setStreaming(true);
-      await consumeSSEStream(res.body!.getReader());
     } catch {
-      // Stream error
-    }
-
-    setConfirmLoading(false);
-    await finishStreaming(activeConvId);
-  }
-
-  async function handleReject() {
-    if (!pendingToolCall || !activeConvId) return;
-    setConfirmLoading(true);
-    setStreamingContent("");
-
-    try {
-      const res = await fetch("/api/v1/chat/tool-confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          conversationId: activeConvId,
-          messageId: pendingToolCall.messageId,
-          toolCallId: pendingToolCall.toolCallId,
-          approved: false,
-        }),
-      });
-
-      setPendingToolCall(null);
-
-      if (!res.ok) {
-        setConfirmLoading(false);
-        return;
-      }
-
-      setStreaming(true);
-      await consumeSSEStream(res.body!.getReader());
-    } catch {
-      // Stream error
+      setChatError("There is no connection. Please try again.");
     }
 
     setConfirmLoading(false);
@@ -375,9 +342,14 @@ export default function ChatPage() {
           isStreaming={streaming}
           pendingToolCall={pendingToolCall}
           confirmLoading={confirmLoading}
-          onApprove={handleApprove}
-          onReject={handleReject}
+          onApprove={() => answerToolCall(true)}
+          onReject={() => answerToolCall(false)}
         />
+        {chatError && (
+          <p role="alert" className="mx-auto w-full max-w-3xl px-4 pb-2 text-sm text-destructive">
+            {chatError}
+          </p>
+        )}
         <ChatInput
           value={input}
           onChange={setInput}

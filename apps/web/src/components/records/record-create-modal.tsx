@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import type { AttributeType } from "@openclaw-crm/shared";
+import type { AttributeType } from "@crm/shared";
 import {
   Dialog,
   DialogContent,
@@ -30,7 +30,7 @@ interface AttributeDef {
 interface RecordCreateModalProps {
   open: boolean;
   onClose: () => void;
-  onSubmit: (values: Record<string, unknown>) => void;
+  onSubmit: (values: Record<string, unknown>) => Promise<void> | void;
   attributes: AttributeDef[];
   objectName: string;
 }
@@ -44,6 +44,7 @@ export function RecordCreateModal({
 }: RecordCreateModalProps) {
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
   function setValue(slug: string, val: unknown) {
     setValues((prev) => ({ ...prev, [slug]: val }));
@@ -52,10 +53,13 @@ export function RecordCreateModal({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
+    setError("");
     try {
       await onSubmit(values);
       setValues({});
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The record was not saved. Please try again.");
     } finally {
       setSubmitting(false);
     }
@@ -77,6 +81,7 @@ export function RecordCreateModal({
               onChange={(val) => setValue(attr.slug, val)}
             />
           ))}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel

@@ -8,7 +8,7 @@ import {
   flexRender,
   type ColumnDef,
 } from "@tanstack/react-table";
-import type { AttributeType } from "@openclaw-crm/shared";
+import type { AttributeType } from "@crm/shared";
 import { AttributeCell } from "@/components/records/attribute-cell";
 import { AttributeEditor } from "@/components/records/attribute-editor";
 import { cn } from "@/lib/utils";

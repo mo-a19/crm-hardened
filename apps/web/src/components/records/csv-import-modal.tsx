@@ -128,7 +128,7 @@ export function CSVImportModal({
       case "number":
       case "rating": {
         const num = Number(trimmed);
-        return isNaN(num) ? null : num;
+        return isNaN(num) ? trimmed : num; // the server reports the row
       }
       case "checkbox":
         return ["true", "yes", "1"].includes(trimmed.toLowerCase());
@@ -136,7 +136,7 @@ export function CSVImportModal({
         // Try to parse "100 USD" or just "100"
         const parts = trimmed.split(/\s+/);
         const amount = Number(parts[0]);
-        if (isNaN(amount)) return null;
+        if (isNaN(amount)) return trimmed;
         return { amount, currency: parts[1] || "USD" };
       }
       case "personal_name": {

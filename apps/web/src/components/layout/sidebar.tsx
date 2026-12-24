@@ -47,7 +47,7 @@ const objectNav = [
 ];
 
 const bottomNav = [
-  { href: "/docs", label: "Docs", icon: BookOpen },
+  { href: "/openapi.json", label: "API", icon: BookOpen },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -144,7 +144,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
               {expanded && (
                 <>
                   <span className="text-sm font-medium text-foreground truncate flex-1">
-                    {activeWorkspace?.name || "OpenClaw"}
+                    {activeWorkspace?.name || "Workspace"}
                   </span>
                   <ChevronsUpDown className="h-3 w-3 text-muted-foreground shrink-0" />
                 </>

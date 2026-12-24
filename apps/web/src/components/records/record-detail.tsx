@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { AttributeType } from "@openclaw-crm/shared";
+import type { AttributeType } from "@crm/shared";
 import { AttributeCell } from "./attribute-cell";
 import { AttributeEditor } from "./attribute-editor";
 import { cn } from "@/lib/utils";

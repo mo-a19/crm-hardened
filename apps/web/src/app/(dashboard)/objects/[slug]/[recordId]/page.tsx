@@ -58,6 +58,7 @@ export default function RecordDetailPage() {
   const [activities, setActivities] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -93,13 +94,19 @@ export default function RecordDetailPage() {
         prev ? { ...prev, values: { ...prev.values, [attrSlug]: value } } : prev
       );
 
-      await fetch(`/api/v1/objects/${slug}/records/${recordId}`, {
+      setError("");
+      const res = await fetch(`/api/v1/objects/${slug}/records/${recordId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ values: { [attrSlug]: value } }),
-      });
+      }).catch(() => null);
+      if (!res?.ok) {
+        const data = await res?.json().catch(() => null);
+        setError(data?.error?.message ?? "The change was not saved. Please try again.");
+        fetchData();
+      }
     },
-    [slug, recordId]
+    [slug, recordId, fetchData]
   );
 
   const handleDelete = useCallback(async () => {
@@ -150,6 +157,12 @@ export default function RecordDetailPage() {
     <div className="flex h-full">
       {/* Main content */}
       <div className="flex-1 overflow-auto">
+      {error && (
+        <p role="alert" className="border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
+
         {/* Header */}
         <div className="border-b border-border px-6 py-4">
           <div className="flex items-center gap-3 mb-3">

@@ -35,6 +35,7 @@ export default function ObjectPage() {
     records,
     total,
     loading,
+    error,
     fetchData,
     updateRecord,
     createRecord,
@@ -224,6 +225,12 @@ export default function ObjectPage() {
             onClearAll={clearFilters}
           />
         </div>
+      )}
+
+      {error && (
+        <p role="alert" className="border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive">
+          {error}
+        </p>
       )}
 
       {/* Active sort indicator */}

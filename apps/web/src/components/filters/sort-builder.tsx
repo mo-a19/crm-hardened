@@ -1,7 +1,7 @@
 "use client";
 
-import type { SortConfig } from "@openclaw-crm/shared";
-import type { AttributeType } from "@openclaw-crm/shared";
+import type { SortConfig } from "@crm/shared";
+import type { AttributeType } from "@crm/shared";
 import { Button } from "@/components/ui/button";
 import { Plus, Trash2, X, ArrowUp, ArrowDown } from "lucide-react";
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import type { FilterGroup, SortConfig } from "@openclaw-crm/shared";
+import type { FilterGroup, SortConfig } from "@crm/shared";
 
 interface AttributeDef {
   id: string;
@@ -28,6 +28,18 @@ interface RecordRow {
   values: Record<string, unknown>;
 }
 
+/** Sends a change. Returns the reason when it was not saved. */
+async function send(url: string, method: string, body: unknown): Promise<string | null> {
+  try {
+    const res = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.error?.message ?? "The change was not saved. Please try again.";
+  } catch {
+    return "There is no connection. The change was not saved.";
+  }
+}
+
 const EMPTY_FILTER: FilterGroup = { operator: "and", conditions: [] };
 
 export function useObjectRecords(slug: string) {
@@ -35,6 +47,7 @@ export function useObjectRecords(slug: string) {
   const [records, setRecords] = useState<RecordRow[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   // Filter & sort state
   const [filter, setFilter] = useState<FilterGroup>(EMPTY_FILTER);
@@ -105,26 +118,22 @@ export function useObjectRecords(slug: string) {
         )
       );
 
-      await fetch(`/api/v1/objects/${slug}/records/${recordId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ values: { [attrSlug]: value } }),
-      });
+      setError("");
+      const problem = await send(`/api/v1/objects/${slug}/records/${recordId}`, "PATCH", { values: { [attrSlug]: value } });
+      if (problem) {
+        // Not saved, so show what is really stored
+        setError(problem);
+        fetchRecords();
+      }
     },
-    [slug]
+    [slug, fetchRecords]
   );
 
   const createRecord = useCallback(
     async (values: Record<string, unknown>) => {
-      const res = await fetch(`/api/v1/objects/${slug}/records`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ values }),
-      });
-
-      if (res.ok) {
-        fetchRecords();
-      }
+      const problem = await send(`/api/v1/objects/${slug}/records`, "POST", { values });
+      if (problem) throw new Error(problem);
+      fetchRecords();
     },
     [slug, fetchRecords]
   );
@@ -153,6 +162,7 @@ export function useObjectRecords(slug: string) {
     records,
     total,
     loading,
+    error,
     fetchData: fetchRecords,
     updateRecord,
     createRecord,

@@ -4,7 +4,6 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signUp } from "@/lib/auth-client";
-import { trackEvent } from "@/lib/analytics";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -53,7 +52,6 @@ export default function RegisterPage() {
       }
 
       // Cookie is set by the POST /api/v1/workspaces response, redirect to home
-      trackEvent("signup_completed");
       router.push("/home");
     } catch {
       setError("Something went wrong. Please try again.");
