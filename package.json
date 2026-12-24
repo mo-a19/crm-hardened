@@ -1,18 +1,21 @@
 {
-  "name": "openclaw-crm",
+  "name": "crm-hardened",
   "private": true,
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
     "lint": "turbo run lint",
-    "db:generate": "turbo run db:generate --filter=@openclaw-crm/web",
-    "db:migrate": "turbo run db:migrate --filter=@openclaw-crm/web",
-    "db:push": "turbo run db:push --filter=@openclaw-crm/web",
-    "db:seed": "turbo run db:seed --filter=@openclaw-crm/web"
+    "db:generate": "turbo run db:generate --filter=@crm/web",
+    "db:migrate": "turbo run db:migrate --filter=@crm/web",
+    "db:push": "turbo run db:push --filter=@crm/web",
+    "db:seed": "turbo run db:seed --filter=@crm/web",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:local": "pnpm --filter @crm/web db:local"
   },
   "devDependencies": {
     "turbo": "^2.5.0",
     "typescript": "^5.7.0"
   },
-  "packageManager": "pnpm@9.15.0"
+  "packageManager": "pnpm@10.34.10"
 }
